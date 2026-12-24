@@ -277,7 +277,7 @@ func (s *Server) tools() []toolDef {
 		},
 		{
 			Name:        "search_library",
-			Description: "Full-text search the project's saved research library: paper titles, abstracts, TLDRs, tags and notes. Prefer this over list_library when looking for prior findings on a topic. All terms must match first; if nothing matches all of them, results matching any term are returned ranked by relevance.",
+			Description: "Full-text search the project's saved research library: paper titles, abstracts, TLDRs, tags and notes. Prefer this over list_library when looking for prior findings on a topic. Papers matching all terms come first, followed by any-term matches ranked by relevance.",
 			InputSchema: schema(map[string]any{
 				"query":   map[string]any{"type": "string", "description": "Search terms: method, benchmark, acronym, concept or phrase"},
 				"status":  map[string]any{"type": "string", "enum": []string{"inbox", "reading", "used", "cited", "discarded"}, "description": "Optional status filter"},

@@ -594,7 +594,7 @@ func (tb *Toolbox) libraryListTool() *Tool {
 func (tb *Toolbox) librarySearchTool() *Tool {
 	return &Tool{
 		Name:        "library_search",
-		Description: "Full-text search this project's saved research library: paper titles, abstracts, TLDRs, tags and notes. Use it first whenever a question may connect to papers or findings saved in earlier sessions — it searches the compounded memory cheaply instead of listing everything. Returns matching papers with status, tags, notes and IDs. Tries all terms together first and falls back to any-term matching when nothing matches all of them.",
+		Description: "Full-text search this project's saved research library: paper titles, abstracts, TLDRs, tags and notes. Use it first whenever a question may connect to papers or findings saved in earlier sessions — it searches the compounded memory cheaply instead of listing everything. Returns matching papers with status, tags, notes and IDs. Papers matching all terms come first, followed by any-term matches ranked by relevance.",
 		Parameters: mustSchema(`{
 			"type":"object",
 			"properties":{

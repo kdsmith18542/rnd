@@ -289,7 +289,7 @@ func newLibraryCmd() *cobra.Command {
 	searchCmd := &cobra.Command{
 		Use:   "search <query...>",
 		Short: "Full-text search saved papers, notes, abstracts, TLDRs and tags",
-		Long:  "Full-text search (SQLite FTS5) over a project's saved papers: titles, abstracts, TLDRs, tags and notes.\nAll terms must match first; when nothing matches all of them, results matching any term are returned ranked by relevance.",
+		Long:  "Full-text search (SQLite FTS5) over a project's saved papers: titles, abstracts, TLDRs, tags and notes.\nPapers matching all terms come first; remaining any-term matches follow in relevance order.",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := strings.Join(args, " ")

@@ -185,8 +185,9 @@ TLDRs, tags and notes plus document titles and content: the system prompt
 surfaces saved papers and documents **matching the latest user request** first
 (then recent additions) instead of always listing the newest 30/15, and
 `library_search` / `search_documents` (CLI, MCP and GUI too) retrieve older
-material by full text without pulling the whole library into context. Full
-queries are AND-ed first and fall back to any-term OR ranked by bm25.
+material by full text without pulling the whole library into context. Papers
+matching every query term rank first, followed by remaining any-term matches
+in bm25 relevance order.
 Conversations are compacted automatically as they approach the model's context
 window. Streaming text, reasoning, tool activity, usage and document updates
 arrive in the GUI over SSE.

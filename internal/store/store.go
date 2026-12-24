@@ -1196,9 +1196,9 @@ func (s *Store) rebuildDocumentsFTS() {
 }
 
 // SearchLibrary runs a full-text search over a project's saved papers,
-// abstracts, TLDRs, tags and notes. It tries an AND of all significant terms
-// first and falls back to OR (ranked by SQLite bm25) when that finds nothing.
-// Results come back in relevance order with notes attached.
+// abstracts, TLDRs, tags and notes. Documents matching all significant terms
+// come first; remaining any-term matches (ranked by SQLite bm25) fill the rest
+// of the limit. Results come back with notes attached.
 func (s *Store) SearchLibrary(projectID, query string, limit int) ([]*model.LibraryItem, error) {
 	tokens := ftsTokens(query)
 	if len(tokens) == 0 {
@@ -1245,15 +1245,38 @@ func (s *Store) ftsIDs(q, projectID string, tokens []string, limit int) ([]strin
 	if err != nil {
 		return nil, err
 	}
-	if len(ids) == 0 && len(tokens) > 1 {
-		return run("OR")
+	if len(tokens) < 2 || len(ids) >= limit {
+		return ids, nil
+	}
+	// Add any-term matches after the all-term matches. AND alone can return a
+	// single document that happens to mention every term while other strongly
+	// matching documents exist; OR alone can rank narrow single-term hits ahead
+	// of richer matches.
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		seen[id] = true
+	}
+	any, err := run("OR")
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range any {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+		if len(ids) >= limit {
+			break
+		}
 	}
 	return ids, nil
 }
 
 // SearchDocuments runs a full-text search over a project's documents (title,
-// kind, filename and content). Each result includes a short highlighted
-// snippet around the best match.
+// kind, filename and content). All-term matches come first, then any-term
+// matches ranked by bm25. Each result includes a short highlighted snippet
+// around the best match.
 func (s *Store) SearchDocuments(projectID, query string, limit int) ([]*model.DocumentSummary, error) {
 	tokens := ftsTokens(query)
 	if len(tokens) == 0 {
@@ -1288,10 +1311,24 @@ func (s *Store) SearchDocuments(projectID, query string, limit int) ([]*model.Do
 	if err != nil {
 		return nil, err
 	}
-	if len(hits) == 0 && len(tokens) > 1 {
-		hits, err = run("OR")
-		if err != nil {
-			return nil, err
+	if len(tokens) > 1 && len(hits) < limit {
+		seen := make(map[string]bool, len(hits))
+		for _, h := range hits {
+			seen[h.id] = true
+		}
+		any, aerr := run("OR")
+		if aerr != nil {
+			return nil, aerr
+		}
+		for _, h := range any {
+			if seen[h.id] {
+				continue
+			}
+			seen[h.id] = true
+			hits = append(hits, h)
+			if len(hits) >= limit {
+				break
+			}
 		}
 	}
 	out := make([]*model.DocumentSummary, 0, len(hits))

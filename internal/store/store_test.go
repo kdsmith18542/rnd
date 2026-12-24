@@ -317,6 +317,58 @@ func TestLibraryAndDocumentFTSSearch(t *testing.T) {
 	}
 }
 
+func TestFTSSearchRanksAllTermThenAnyTerm(t *testing.T) {
+	st := newTestStore(t)
+	pr, _ := st.CreateProject(t.TempDir(), "")
+	pA, _ := st.SavePaper(&model.Paper{Title: "Memory Planner with Cache Reuse", ArxivID: "2401.40001"})
+	pB, _ := st.SavePaper(&model.Paper{Title: "Planner Memory Notes", ArxivID: "2401.40002"})
+	pC, _ := st.SavePaper(&model.Paper{Title: "Cache Line Primer", ArxivID: "2401.40003"})
+	for _, pid := range []string{pA, pB, pC} {
+		if err := st.AddToLibrary(pr.ID, pid, "inbox", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// pA matches all three terms; pB two; pC one. An AND-only search would
+	// return just pA and hide the other relevant papers.
+	items, err := st.SearchLibrary(pr.ID, "planner memory cache", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("got %d items, want 3: %+v", len(items), items)
+	}
+	if items[0].Paper.ID != pA {
+		t.Fatalf("first = %s, want all-term match %s", items[0].Paper.ID, pA)
+	}
+	rest := map[string]bool{items[1].Paper.ID: true, items[2].Paper.ID: true}
+	if !rest[pB] || !rest[pC] {
+		t.Fatalf("any-term matches = %v, want %s and %s", rest, pB, pC)
+	}
+	one, err := st.SearchLibrary(pr.ID, "planner memory cache", 1)
+	if err != nil || len(one) != 1 || one[0].Paper.ID != pA {
+		t.Fatalf("limit 1 = %+v, %v", one, err)
+	}
+
+	// Documents follow the same all-term-first + any-term-fill rule.
+	dA := &model.Document{ProjectID: pr.ID, Title: "Memory Planner Cache Reuse", Kind: model.DocKindPlan, Content: "planner memory cache"}
+	dB := &model.Document{ProjectID: pr.ID, Title: "Cache Primer", Kind: model.DocKindMemo, Content: "cache only"}
+	for _, d := range []*model.Document{dA, dB} {
+		if err := st.SaveDocument(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	docs, err := st.SearchDocuments(pr.ID, "planner memory cache", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 2 || docs[0].ID != dA.ID || docs[1].ID != dB.ID {
+		t.Fatalf("document search = %+v", docs)
+	}
+	if docs[0].Snippet == "" || docs[1].Snippet == "" {
+		t.Fatalf("missing snippets: %+v", docs)
+	}
+}
+
 func TestSessionsMessages(t *testing.T) {
 	st := newTestStore(t)
 	pr, _ := st.CreateProject(t.TempDir(), "")
