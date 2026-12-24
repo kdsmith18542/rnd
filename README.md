@@ -78,7 +78,9 @@ Environment overrides: `OPENCODE_API_KEY`, `OPENROUTER_API_KEY`, `MIMO_API_KEY`,
 `RND_MIMO_BASE_URL`, `RND_OPENCODE_BASE_URL`, `RND_OPENROUTER_BASE_URL`,
 `SEMANTIC_SCHOLAR_API_KEY` / `RND_S2_API_KEY`, `RND_OPENALEX_EMAIL`,
 `RND_DEFAULT_MODEL`, `RND_ENABLE_MOCK=1`, `RND_CONFIG_DIR`, `RND_DATA_DIR`,
-`RND_DB`, `RND_CONFIG`.
+`RND_DB`, `RND_CONFIG`. `RND_PROJECT` (project ID or path) picks the project
+for CLI commands when `-p/--project` is omitted; otherwise the configured
+`default_project_id` or the current directory is used.
 
 ---
 
@@ -122,14 +124,15 @@ rnd recommend <ref> --limit 10
 rnd pdf <ref> [-o out.pdf] [--text]
 rnd project add <path> [--name N] | rnd project list | rnd project remove <id-or-path>
 rnd library add <ref> -p <id|path> --status reading --tags "rag,memory" --note "why it matters"
-rnd library list [-p <project>] [--status S] [--json]
-rnd library search <query...> [-p <project>] [--status S] [--tag T] [--limit 10] [--json]
+rnd library list [-p <project>] [--status S] [--json] [--brief]
+rnd library search <query...> [-p <project>] [--status S] [--tag T] [--limit 10] [--json] [--brief]
 rnd library note <paper_id> "finding to remember"
 rnd library remove <paper_id>
 rnd doc list [-p <project>] [--json]
 rnd doc search <query...> [-p <project>] [--limit 10] [--json]
+rnd doc show <document-id> [--json]               # print Markdown to stdout (alias: read, cat)
 rnd doc import brief.md --kind literature_review [--title T] [-p <project>]
-rnd doc export <document-id> [-o out.md]          # default: <project>/rnd-docs/<filename>
+rnd doc export <document-id> [-o out.md|-]        # default: <project>/rnd-docs/<filename>; - = stdout
 rnd providers | rnd models [--provider P] | rnd usage
 rnd config path | show | get <key> [--reveal] | set <key> <value> | clear-cache
 rnd run [-p <path>] -m provider/model "Ask the analyst…"   # synchronous analyst in the terminal
@@ -138,8 +141,12 @@ rnd serve [--port 8765] [--no-auth]                        # local API + UI serv
 rnd gui [--port 8765] [--no-open]                          # same, opens the browser
 ```
 
-`--json` output is compact machine-friendly JSON on stdout; warnings go to
-stderr. `rnd search` with no `--source` queries all three sources.
+`--json` output is machine-friendly JSON on stdout; warnings go to stderr.
+Add `--brief` to trim it for agent harnesses: `rnd search`, `rnd paper`,
+`rnd citations`, `rnd references`, `rnd recommend`, `rnd library list` and
+`rnd library search` drop abstracts (and long author lists) and return flat,
+compact records; `rnd library … --brief` also trims notes to 500 characters.
+`rnd search` with no `--source` queries all three sources.
 
 ### Using rnd from coding agent harnesses
 
@@ -159,8 +166,12 @@ opencode mcp add rnd --global -- rnd mcp
 The default project for library and document tools is the directory the server
 is started in; pass `--project` to pin one, and include `"project"` in a tool
 call to override it. Any MCP client can launch `rnd mcp`; harnesses that only
-shell out can use `rnd search … --json` and `rnd library add …` directly.
-Make sure `rnd` is on the harness's `PATH` (e.g. `make install`).
+shell out can use the CLI directly: set `RND_PROJECT` (or pass `-p`) once,
+prefer `--json --brief` for lists/searches to keep tool output small, use
+`rnd doc search` + `rnd doc show <id>` to recall prior deliverables, and
+`rnd library search --json --brief` to search saved papers and notes without
+loading the whole library. Make sure `rnd` is on the harness's `PATH`
+(e.g. `make install`).
 
 ---
 

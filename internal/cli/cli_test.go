@@ -1,0 +1,239 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/keith/rnd/internal/config"
+	"github.com/keith/rnd/internal/model"
+	"github.com/keith/rnd/internal/research"
+	"github.com/keith/rnd/internal/store"
+)
+
+func setupCLIEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("RND_CONFIG_DIR", t.TempDir())
+	t.Setenv("RND_DATA_DIR", t.TempDir())
+	for _, k := range []string{"RND_DB", "RND_PROJECT", "RND_ENABLE_MOCK", "RND_DEFAULT_MODEL", "SEMANTIC_SCHOLAR_API_KEY", "OPENCODE_API_KEY", "OPENROUTER_API_KEY", "MIMO_API_KEY"} {
+		t.Setenv(k, "")
+	}
+}
+
+func runCLI(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	root := NewRootCmd()
+	var out, errBuf bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errBuf)
+	root.SetArgs(args)
+	err := root.Execute()
+	return out.String(), errBuf.String(), err
+}
+
+func TestDocShowExportAndBriefSearch(t *testing.T) {
+	setupCLIEnv(t)
+	work := t.TempDir()
+	t.Chdir(work)
+	projectDir := filepath.Join(work, "proj")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "README.md"), []byte("# Demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if out, _, err := runCLI(t, "project", "add", projectDir, "--name", "Demo"); err != nil {
+		t.Fatalf("project add: %v (%s)", err, out)
+	}
+
+	cfg, err := config.LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects, err := st.ListProjects()
+	if err != nil || len(projects) != 1 {
+		t.Fatalf("projects = %v, %v", projects, err)
+	}
+	pr := projects[0]
+
+	p1, err := st.SavePaper(&model.Paper{
+		Title: "Speculative Decoding on Home Routers", ArxivID: "2401.50001", Year: 2025,
+		Abstract: "LONG ABSTRACT about draft acceptance on volunteer chains.", TLDR: "Draft acceptance on home chains.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := st.SavePaper(&model.Paper{Title: "Soil Microbiology Handbook", ArxivID: "2401.50002", Abstract: "Nitrogen fixation."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddToLibrary(pr.ID, p1, "reading", "speculation,home"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddNote(pr.ID, p1, "Accepted length reached 3.2 tokens with confidence scheduling."); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddToLibrary(pr.ID, p2, "inbox", "biology"); err != nil {
+		t.Fatal(err)
+	}
+	doc := &model.Document{ProjectID: pr.ID, Title: "KV Privacy Review", Kind: model.DocKindReview, Content: "# KV Privacy\n\nThe KvTrail classifier infers prompt domains.\n"}
+	if err := st.SaveDocument(doc); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	// doc show prints the raw Markdown; --json returns the full document.
+	if got, _, err := runCLI(t, "doc", "show", doc.ID); err != nil || got != doc.Content {
+		t.Fatalf("doc show = %q, %v", got, err)
+	}
+	got, _, err := runCLI(t, "doc", "show", doc.ID, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var docJSON map[string]any
+	if err := json.Unmarshal([]byte(got), &docJSON); err != nil {
+		t.Fatalf("doc show --json: %v (%s)", err, got)
+	}
+	if docJSON["id"] != doc.ID || docJSON["content"] != doc.Content || docJSON["title"] != "KV Privacy Review" {
+		t.Fatalf("doc show --json = %v", docJSON)
+	}
+	if _, _, err := runCLI(t, "doc", "show", "doc_missing"); err == nil || !strings.Contains(err.Error(), "document not found") {
+		t.Fatalf("missing doc err = %v", err)
+	}
+
+	// doc export -o - streams to stdout instead of creating a file named "-".
+	got, _, err = runCLI(t, "doc", "export", doc.ID, "-o", "-")
+	if err != nil || got != doc.Content {
+		t.Fatalf("doc export -o - = %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(work, "-")); !os.IsNotExist(err) {
+		t.Fatalf("export -o - should not create a file named '-': %v", err)
+	}
+
+	// library search --json --brief returns compact flat items with no abstract.
+	got, _, err = runCLI(t, "library", "search", "speculative decoding confidence", "-p", pr.ID, "--json", "--brief")
+	if err != nil {
+		t.Fatalf("library search --brief: %v", err)
+	}
+	var brief struct {
+		Query string           `json:"query"`
+		Count int              `json:"count"`
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(got), &brief); err != nil {
+		t.Fatalf("brief JSON: %v (%s)", err, got)
+	}
+	if brief.Count != 1 || len(brief.Items) != 1 {
+		t.Fatalf("brief result = %s", got)
+	}
+	it := brief.Items[0]
+	if it["paper_id"] != p1 || it["title"] != "Speculative Decoding on Home Routers" || it["status"] != "reading" {
+		t.Fatalf("brief item = %v", it)
+	}
+	if _, ok := it["abstract"]; ok {
+		t.Errorf("brief item should omit abstract: %v", it)
+	}
+	if _, ok := it["paper"]; ok {
+		t.Errorf("brief item should be flat, not nested: %v", it)
+	}
+	if notes, _ := it["notes"].([]any); len(notes) != 1 || !strings.Contains(notes[0].(string), "Accepted length reached") {
+		t.Errorf("brief notes = %v", it["notes"])
+	}
+
+	// Default --json still returns the full nested library items.
+	full, _, err := runCLI(t, "library", "search", "speculative decoding confidence", "-p", pr.ID, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full) <= len(got) || !strings.Contains(full, "LONG ABSTRACT") {
+		t.Fatalf("full JSON should be larger and keep abstracts (brief=%d full=%d)", len(got), len(full))
+	}
+
+	// library list --brief uses the same flat shape.
+	got, _, err = runCLI(t, "library", "list", "-p", pr.ID, "--json", "--brief")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listBrief struct {
+		Count int              `json:"count"`
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(got), &listBrief); err != nil || listBrief.Count != 2 || len(listBrief.Items) != 2 {
+		t.Fatalf("library list --brief = %s (%v)", got, err)
+	}
+	if _, ok := listBrief.Items[0]["paper"]; ok {
+		t.Errorf("library list --brief items should be flat: %v", listBrief.Items[0])
+	}
+
+	// RND_PROJECT selects the project when -p is omitted (ID or path).
+	t.Setenv("RND_PROJECT", pr.ID)
+	got, _, err = runCLI(t, "library", "search", "accepted confidence", "--json", "--brief")
+	if err != nil {
+		t.Fatalf("RND_PROJECT id search: %v", err)
+	}
+	if err := json.Unmarshal([]byte(got), &brief); err != nil || brief.Count != 1 || brief.Items[0]["paper_id"] != p1 {
+		t.Fatalf("RND_PROJECT id result = %s (%v)", got, err)
+	}
+	t.Setenv("RND_PROJECT", projectDir)
+	got, _, err = runCLI(t, "doc", "search", "KvTrail", "--json")
+	if err != nil {
+		t.Fatalf("RND_PROJECT path doc search: %v", err)
+	}
+	var docSearch struct {
+		Count     int              `json:"count"`
+		Documents []map[string]any `json:"documents"`
+	}
+	if err := json.Unmarshal([]byte(got), &docSearch); err != nil || docSearch.Count != 1 || docSearch.Documents[0]["id"] != doc.ID {
+		t.Fatalf("RND_PROJECT path doc result = %s (%v)", got, err)
+	}
+}
+
+func TestBriefHelpers(t *testing.T) {
+	p := &model.Paper{
+		ID: "arxiv:2401.1", Title: "Brief Paper", Year: 2025, Venue: "Conf", CitationCnt: 7, TLDR: "Short take", Abstract: "SHOULD BE OMITTED",
+		Authors: []model.Author{{Name: "A"}, {Name: "B"}, {Name: "C"}, {Name: "D"}, {Name: "E"}},
+		ArxivID: "2401.1", DOI: "10.1/x", PDFURL: "https://example.org/p.pdf", Sources: []string{"arxiv", "openalex"},
+	}
+	b := briefPaper(p)
+	if _, ok := b["abstract"]; ok {
+		t.Error("briefPaper must not include the abstract")
+	}
+	if b["paper_id"] != "arxiv:2401.1" || b["authors"] != "A, B, C, D, et al." || b["sources"] != "arxiv,openalex" || b["citations"] != 7 || b["tldr"] != "Short take" {
+		t.Fatalf("briefPaper = %v", b)
+	}
+
+	it := &model.LibraryItem{Paper: p, Status: "used", Tags: []string{"t"}, Notes: []model.Note{{Body: strings.Repeat("x", 600)}}}
+	lb := briefLibraryItem(it)
+	notes, _ := lb["notes"].([]string)
+	if len(notes) != 1 || !strings.HasSuffix(notes[0], "…") || len([]rune(notes[0])) != 501 {
+		t.Fatalf("briefLibraryItem notes not trimmed to 500 runes: len=%d", len([]rune(notes[0])))
+	}
+	if lb["status"] != "used" || lb["paper_id"] != "arxiv:2401.1" {
+		t.Fatalf("briefLibraryItem = %v", lb)
+	}
+
+	rr := &research.RelatedResult{
+		PaperID: "arxiv:1", Source: "s2",
+		Items: []model.Citation{{Paper: p, Contexts: []string{strings.Repeat("c", 400)}, Intents: []string{"method"}, IsInfluential: true}},
+	}
+	br := briefRelated(rr)
+	items, _ := br["items"].([]map[string]any)
+	if len(items) != 1 || items[0]["influential"] != true {
+		t.Fatalf("briefRelated = %v", br)
+	}
+	ctxs, _ := items[0]["citation_contexts"].([]string)
+	if len(ctxs) != 1 || !strings.HasSuffix(ctxs[0], "…") || len([]rune(ctxs[0])) != 301 {
+		t.Fatalf("briefRelated contexts not trimmed: %v", ctxs)
+	}
+	if _, ok := items[0]["abstract"]; ok {
+		t.Error("briefRelated must not include abstracts")
+	}
+}

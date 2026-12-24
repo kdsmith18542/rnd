@@ -18,7 +18,7 @@ func newDocumentCmd() *cobra.Command {
 		Use:     "doc",
 		Aliases: []string{"docs", "document"},
 		Short:   "Manage project deliverables (plans, design docs, papers, reviews, memos)",
-		Long:    "List, search, import, export and remove Markdown deliverables stored in a project's Documents.\nThe built-in analyst writes documents with its write_document tool; these commands let\nyou bring in existing Markdown files, search them by content and export documents into <project>/rnd-docs/.",
+		Long:    "List, search, show, import, export and remove Markdown deliverables stored in a project's Documents.\nThe built-in analyst writes documents with its write_document tool; these commands let\nyou bring in existing Markdown files, read or search them by content and export documents into <project>/rnd-docs/.",
 	}
 
 	var listProject string
@@ -126,6 +126,10 @@ func newDocumentCmd() *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("document not found: %s", args[0])
 				}
+				if strings.TrimSpace(exportOut) == "-" {
+					_, err := fmt.Fprint(cmd.OutOrStdout(), doc.Content)
+					return err
+				}
 				pr, err := rt.Store.GetProject(doc.ProjectID)
 				if err != nil {
 					return err
@@ -153,8 +157,32 @@ func newDocumentCmd() *cobra.Command {
 			})
 		},
 	}
-	exportCmd.Flags().StringVarP(&exportOut, "out", "o", "", "Destination file or directory (default: <project>/rnd-docs/<filename>)")
+	exportCmd.Flags().StringVarP(&exportOut, "out", "o", "", "Destination file or directory, or - for stdout (default: <project>/rnd-docs/<filename>)")
 	cmd.AddCommand(exportCmd)
+
+	// show (read the Markdown content without exporting a file)
+	var showJSON bool
+	showCmd := &cobra.Command{
+		Use:     "show <document-id>",
+		Aliases: []string{"read", "cat"},
+		Short:   "Print a document's Markdown content (--json for full metadata and content)",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withRuntime(func(rt *Runtime) error {
+				doc, err := rt.Store.GetDocument(args[0])
+				if err != nil {
+					return fmt.Errorf("document not found: %s", args[0])
+				}
+				if showJSON {
+					return printJSON(cmd.OutOrStdout(), doc)
+				}
+				_, err = fmt.Fprint(cmd.OutOrStdout(), doc.Content)
+				return err
+			})
+		},
+	}
+	showCmd.Flags().BoolVar(&showJSON, "json", false, "Output the full document object as JSON")
+	cmd.AddCommand(showCmd)
 
 	cmd.AddCommand(&cobra.Command{
 		Use:   "remove <document-id>",

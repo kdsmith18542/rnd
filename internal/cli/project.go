@@ -121,7 +121,7 @@ func newLibraryCmd() *cobra.Command {
 
 	// list
 	var statusFilter string
-	var listJSON bool
+	var listJSON, listBrief bool
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List saved papers with status, tags and notes",
@@ -143,6 +143,11 @@ func newLibraryCmd() *cobra.Command {
 					filtered = append(filtered, it)
 				}
 				if listJSON {
+					if listBrief {
+						return printJSON(cmd.OutOrStdout(), map[string]any{
+							"project_id": pr.ID, "count": len(filtered), "items": briefLibraryItems(filtered),
+						})
+					}
 					return printJSON(cmd.OutOrStdout(), map[string]any{"project_id": pr.ID, "items": filtered})
 				}
 				if len(filtered) == 0 {
@@ -171,6 +176,7 @@ func newLibraryCmd() *cobra.Command {
 	listCmd.Flags().StringVarP(&projectRef, "project", "p", "", "Project ID or path (default: current directory)")
 	listCmd.Flags().StringVar(&statusFilter, "status", "", "Filter by status (inbox, reading, used, cited, discarded)")
 	listCmd.Flags().BoolVar(&listJSON, "json", false, "Output JSON")
+	listCmd.Flags().BoolVar(&listBrief, "brief", false, "With --json, output compact items (no abstracts, notes trimmed to 500 chars)")
 	cmd.AddCommand(listCmd)
 
 	// add
@@ -285,7 +291,7 @@ func newLibraryCmd() *cobra.Command {
 	// search
 	var searchProject, searchStatus, searchTag string
 	var searchLimit int
-	var searchJSON bool
+	var searchJSON, searchBrief bool
 	searchCmd := &cobra.Command{
 		Use:   "search <query...>",
 		Short: "Full-text search saved papers, notes, abstracts, TLDRs and tags",
@@ -331,6 +337,11 @@ func newLibraryCmd() *cobra.Command {
 					}
 				}
 				if searchJSON {
+					if searchBrief {
+						return printJSON(cmd.OutOrStdout(), map[string]any{
+							"project_id": pr.ID, "query": query, "count": len(filtered), "items": briefLibraryItems(filtered),
+						})
+					}
 					return printJSON(cmd.OutOrStdout(), map[string]any{"project_id": pr.ID, "query": query, "count": len(filtered), "items": filtered})
 				}
 				if len(filtered) == 0 {
@@ -354,6 +365,7 @@ func newLibraryCmd() *cobra.Command {
 	searchCmd.Flags().StringVar(&searchTag, "tag", "", "Filter by tag")
 	searchCmd.Flags().IntVar(&searchLimit, "limit", 10, "Maximum results (1-100)")
 	searchCmd.Flags().BoolVar(&searchJSON, "json", false, "Output JSON")
+	searchCmd.Flags().BoolVar(&searchBrief, "brief", false, "With --json, output compact items (no abstracts, notes trimmed to 500 chars)")
 	cmd.AddCommand(searchCmd)
 
 	return cmd

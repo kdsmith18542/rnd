@@ -40,7 +40,7 @@ func printWarnings(w io.Writer, warnings []string) {
 func newSearchCmd() *cobra.Command {
 	var sources string
 	var limit int
-	var asJSON, fresh bool
+	var asJSON, fresh, brief bool
 	cmd := &cobra.Command{
 		Use:   "search <query...>",
 		Short: "Search Semantic Scholar, OpenAlex and arXiv (merged and de-duplicated)",
@@ -60,6 +60,13 @@ func newSearchCmd() *cobra.Command {
 				}
 				out := cmd.OutOrStdout()
 				if asJSON {
+					if brief {
+						payload := map[string]any{"query": res.Query, "count": len(res.Papers), "papers": briefPapers(res.Papers), "per_source": res.PerSource}
+						if len(res.Warnings) > 0 {
+							payload["warnings"] = res.Warnings
+						}
+						return printJSON(out, payload)
+					}
 					return printJSON(out, res)
 				}
 				writePaperTable(out, res.Papers)
@@ -74,6 +81,7 @@ func newSearchCmd() *cobra.Command {
 	cmd.Flags().StringVar(&sources, "source", "", "Comma-separated sources: s2, openalex, arxiv (default: all)")
 	cmd.Flags().IntVarP(&limit, "limit", "n", 10, "Number of merged results (1-50)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
+	cmd.Flags().BoolVar(&brief, "brief", false, "With --json, output compact papers (no abstracts/author lists; for harnesses)")
 	cmd.Flags().BoolVar(&fresh, "fresh", false, "Bypass the local cache")
 	return cmd
 }
@@ -149,7 +157,7 @@ func printPaper(w io.Writer, p *model.Paper) {
 }
 
 func newPaperCmd() *cobra.Command {
-	var asJSON, fresh bool
+	var asJSON, fresh, brief bool
 	cmd := &cobra.Command{
 		Use:   "paper <ref>",
 		Short: "Show one paper (DOI, arXiv ID, S2 ID, OpenAlex ID or search query)",
@@ -164,6 +172,9 @@ func newPaperCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
+					if brief {
+						return printJSON(cmd.OutOrStdout(), briefPaper(p))
+					}
 					return printJSON(cmd.OutOrStdout(), p)
 				}
 				printPaper(cmd.OutOrStdout(), p)
@@ -172,6 +183,7 @@ func newPaperCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
+	cmd.Flags().BoolVar(&brief, "brief", false, "With --json, output the compact paper summary (no abstract)")
 	cmd.Flags().BoolVar(&fresh, "fresh", false, "Bypass the local cache")
 	return cmd
 }
@@ -204,7 +216,7 @@ func printRelated(w io.Writer, res *research.RelatedResult) {
 
 func newRelatedCmd(use, short, kind string) *cobra.Command {
 	var limit, offset int
-	var asJSON, fresh bool
+	var asJSON, fresh, brief bool
 	cmd := &cobra.Command{
 		Use:   use + " <ref>",
 		Short: short,
@@ -226,7 +238,11 @@ func newRelatedCmd(use, short, kind string) *cobra.Command {
 				}
 				out := cmd.OutOrStdout()
 				if asJSON {
-					if err := printJSON(out, res); err != nil {
+					if brief {
+						if err := printJSON(out, briefRelated(res)); err != nil {
+							return err
+						}
+					} else if err := printJSON(out, res); err != nil {
 						return err
 					}
 				} else {
@@ -240,6 +256,7 @@ func newRelatedCmd(use, short, kind string) *cobra.Command {
 	cmd.Flags().IntVarP(&limit, "limit", "n", 20, "Maximum items (1-100)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Offset for pagination")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
+	cmd.Flags().BoolVar(&brief, "brief", false, "With --json, output compact items (no abstracts; up to 3 short contexts)")
 	cmd.Flags().BoolVar(&fresh, "fresh", false, "Bypass the local cache")
 	return cmd
 }
@@ -254,7 +271,7 @@ func newReferencesCmd() *cobra.Command {
 
 func newRecommendCmd() *cobra.Command {
 	var limit int
-	var asJSON, fresh bool
+	var asJSON, fresh, brief bool
 	cmd := &cobra.Command{
 		Use:   "recommend <ref>",
 		Short: "Get related-work recommendations for a paper",
@@ -269,7 +286,15 @@ func newRecommendCmd() *cobra.Command {
 				}
 				out := cmd.OutOrStdout()
 				if asJSON {
-					if err := printJSON(out, res); err != nil {
+					if brief {
+						payload := map[string]any{"paper_id": res.PaperID, "source": res.Source, "count": len(res.Papers), "papers": briefPapers(res.Papers)}
+						if len(res.Warnings) > 0 {
+							payload["warnings"] = res.Warnings
+						}
+						if err := printJSON(out, payload); err != nil {
+							return err
+						}
+					} else if err := printJSON(out, res); err != nil {
 						return err
 					}
 				} else {
@@ -283,6 +308,7 @@ func newRecommendCmd() *cobra.Command {
 	}
 	cmd.Flags().IntVarP(&limit, "limit", "n", 10, "Number of recommendations (1-50)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
+	cmd.Flags().BoolVar(&brief, "brief", false, "With --json, output compact papers (no abstracts/author lists; for harnesses)")
 	cmd.Flags().BoolVar(&fresh, "fresh", false, "Bypass the local cache")
 	return cmd
 }

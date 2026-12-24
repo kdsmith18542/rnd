@@ -89,7 +89,12 @@ func splitCSV(s string) []string {
 }
 
 func resolveProject(rt *Runtime, ref string) (*model.Project, error) {
+	// Precedence: --project flag, RND_PROJECT env, configured default project,
+	// then the current directory.
 	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		ref = strings.TrimSpace(os.Getenv("RND_PROJECT"))
+	}
 	if ref == "" {
 		if id := strings.TrimSpace(rt.Cfg.Get().DefaultProjectID); id != "" {
 			if pr, err := rt.Store.GetProject(id); err == nil {
