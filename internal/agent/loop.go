@@ -1,0 +1,646 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/keith/rnd/internal/config"
+	"github.com/keith/rnd/internal/events"
+	"github.com/keith/rnd/internal/llm"
+	"github.com/keith/rnd/internal/model"
+	"github.com/keith/rnd/internal/research"
+	"github.com/keith/rnd/internal/store"
+)
+
+// Runner drives the built-in R&D analyst loop for a session.
+type Runner struct {
+	Store    *store.Store
+	Research *research.Service
+	Registry *llm.Registry
+	Cfg      *config.Manager
+	Hub      *events.Hub
+	Tools    *Toolbox
+
+	mu      sync.Mutex
+	running map[string]context.CancelFunc
+}
+
+func NewRunner(st *store.Store, rs *research.Service, reg *llm.Registry, cfg *config.Manager, hub *events.Hub) *Runner {
+	return &Runner{
+		Store:    st,
+		Research: rs,
+		Registry: reg,
+		Cfg:      cfg,
+		Hub:      hub,
+		Tools:    NewToolbox(st, rs),
+		running:  map[string]context.CancelFunc{},
+	}
+}
+
+func (r *Runner) IsRunning(sessionID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.running[sessionID]
+	return ok
+}
+
+// Start launches a prompt asynchronously (used by the GUI API).
+func (r *Runner) Start(sessionID, prompt string) error {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return errors.New("prompt is empty")
+	}
+	sess, err := r.Store.GetSession(sessionID)
+	if err != nil {
+		return fmt.Errorf("session not found: %s", sessionID)
+	}
+	if strings.TrimSpace(sess.Model) == "" {
+		return errors.New("no model selected for this session: pick a provider/model first")
+	}
+	if _, _, err := r.Registry.ResolveConfigured(sess.Model); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	if _, busy := r.running[sessionID]; busy {
+		r.mu.Unlock()
+		return errors.New("this session is already running")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r.running[sessionID] = cancel
+	r.mu.Unlock()
+
+	go func() {
+		defer func() {
+			cancel()
+			r.mu.Lock()
+			delete(r.running, sessionID)
+			r.mu.Unlock()
+		}()
+		_ = r.run(ctx, sess, prompt)
+	}()
+	return nil
+}
+
+// Run executes a prompt synchronously (used by `rnd run`).
+func (r *Runner) Run(ctx context.Context, sessionID, prompt string) error {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return errors.New("prompt is empty")
+	}
+	sess, err := r.Store.GetSession(sessionID)
+	if err != nil {
+		return fmt.Errorf("session not found: %s", sessionID)
+	}
+	if strings.TrimSpace(sess.Model) == "" {
+		return errors.New("no model selected for this session: pass --model provider/model")
+	}
+	if _, _, err := r.Registry.ResolveConfigured(sess.Model); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	if _, busy := r.running[sessionID]; busy {
+		r.mu.Unlock()
+		return errors.New("this session is already running")
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	r.running[sessionID] = cancel
+	r.mu.Unlock()
+	defer func() {
+		cancel()
+		r.mu.Lock()
+		delete(r.running, sessionID)
+		r.mu.Unlock()
+	}()
+	return r.run(runCtx, sess, prompt)
+}
+
+// Interrupt cancels a running session.
+func (r *Runner) Interrupt(sessionID string) bool {
+	r.mu.Lock()
+	cancel, ok := r.running[sessionID]
+	r.mu.Unlock()
+	if ok {
+		cancel()
+	}
+	return ok
+}
+
+func (r *Runner) sessionView(sess *model.Session) *model.Session {
+	cp := *sess
+	cp.Running = r.IsRunning(cp.ID)
+	return &cp
+}
+
+func titleFromPrompt(p string) string {
+	line := strings.TrimSpace(strings.SplitN(p, "\n", 2)[0])
+	line = strings.Join(strings.Fields(line), " ")
+	if line == "" {
+		return "New research session"
+	}
+	if utf8.RuneCountInString(line) > 64 {
+		r := []rune(line)
+		line = string(r[:64]) + "…"
+	}
+	return line
+}
+
+func (r *Runner) run(ctx context.Context, sess *model.Session, prompt string) error {
+	fail := func(err error) error {
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			r.Hub.Emit("session.status", sess.ID, sess.ProjectID, map[string]any{"status": "idle", "interrupted": true})
+			return nil
+		}
+		r.Hub.Emit("session.status", sess.ID, sess.ProjectID, map[string]any{"status": "error", "error": err.Error()})
+		return err
+	}
+
+	project, err := r.Store.GetProject(sess.ProjectID)
+	if err != nil {
+		return fail(fmt.Errorf("project not found: %w", err))
+	}
+	provider, modelID, err := r.Registry.ResolveConfigured(sess.Model)
+	if err != nil {
+		return fail(err)
+	}
+
+	// Persist the user's prompt.
+	userMsg := &model.Message{SessionID: sess.ID, Role: "user", Content: prompt}
+	if err := r.Store.AddMessage(userMsg); err != nil {
+		return fail(err)
+	}
+	r.Hub.Emit("message", sess.ID, project.ID, map[string]any{"message": userMsg})
+
+	// Auto-title new sessions from their first prompt.
+	if strings.TrimSpace(sess.Title) == "" || sess.Title == "New session" || sess.Title == "New research session" {
+		sess.Title = titleFromPrompt(prompt)
+	}
+	if err := r.Store.UpdateSession(sess); err != nil {
+		return fail(err)
+	}
+	// The session is running from the caller's perspective already.
+	r.Hub.Emit("session.updated", sess.ID, project.ID, map[string]any{"session": r.sessionViewRunning(sess, true)})
+	r.Hub.Emit("session.status", sess.ID, project.ID, map[string]any{"status": "running"})
+
+	modelCtx := r.lookupContextLength(ctx, provider, modelID)
+	cfg := r.Cfg.Get()
+	maxSteps := cfg.MaxSteps
+	if maxSteps <= 0 {
+		maxSteps = config.DefaultMaxSteps
+	}
+
+	for step := 0; step < maxSteps; step++ {
+		if ctx.Err() != nil {
+			return fail(ctx.Err())
+		}
+		reqMsgs, err := r.prepareContext(ctx, sess, project, provider, modelID, modelCtx)
+		if err != nil {
+			return fail(err)
+		}
+		res, err := provider.Chat(ctx, llm.ChatRequest{
+			Model:     modelID,
+			Messages:  reqMsgs,
+			Tools:     r.Tools.Defs(),
+			SessionID: sess.ID,
+		}, llm.ChatHandler{
+			OnText: func(d string) {
+				r.Hub.Emit("text.delta", sess.ID, project.ID, map[string]any{"delta": d})
+			},
+			OnReasoning: func(d string) {
+				r.Hub.Emit("reasoning.delta", sess.ID, project.ID, map[string]any{"delta": d})
+			},
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return fail(ctx.Err())
+			}
+			return fail(err)
+		}
+
+		asst := &model.Message{
+			SessionID: sess.ID,
+			Role:      "assistant",
+			Content:   res.Content,
+			Reasoning: res.Reasoning,
+			ToolCalls: res.ToolCalls,
+		}
+		if res.Usage.TotalTokens > 0 || res.Usage.Cost > 0 {
+			u := res.Usage
+			asst.Usage = &u
+		}
+		if err := r.Store.AddMessage(asst); err != nil {
+			return fail(err)
+		}
+		r.Hub.Emit("message", sess.ID, project.ID, map[string]any{"message": asst})
+		r.Hub.Emit("usage", sess.ID, project.ID, map[string]any{"usage": res.Usage})
+		_ = r.Store.TouchSession(sess.ID)
+
+		if len(res.ToolCalls) == 0 {
+			r.Hub.Emit("session.status", sess.ID, project.ID, map[string]any{"status": "idle"})
+			return nil
+		}
+		for _, tc := range res.ToolCalls {
+			if ctx.Err() != nil {
+				return fail(ctx.Err())
+			}
+			r.executeToolCall(ctx, sess, project, tc)
+		}
+		if step == maxSteps-1 {
+			return fail(fmt.Errorf("reached the maximum of %d steps without finishing; raise max_steps in config or narrow the request", maxSteps))
+		}
+	}
+	r.Hub.Emit("session.status", sess.ID, project.ID, map[string]any{"status": "idle"})
+	return nil
+}
+
+func (r *Runner) sessionViewRunning(sess *model.Session, running bool) *model.Session {
+	cp := *sess
+	cp.Running = running
+	return &cp
+}
+
+func (r *Runner) executeToolCall(ctx context.Context, sess *model.Session, project *model.Project, tc model.ToolCall) {
+	var argsObj any
+	if err := json.Unmarshal([]byte(tc.Arguments), &argsObj); err != nil {
+		argsObj = tc.Arguments
+	}
+	if argsObj == nil {
+		argsObj = map[string]any{}
+	}
+	r.Hub.Emit("tool.started", sess.ID, project.ID, map[string]any{
+		"call_id": tc.ID,
+		"name":    tc.Name,
+		"args":    argsObj,
+		"summary": summarizeToolCall(tc.Name, argsObj),
+	})
+
+	output := ""
+	ok := true
+	var meta map[string]any
+	tool := r.Tools.Get(tc.Name)
+	if tool == nil {
+		output = fmt.Sprintf("Error: unknown tool %q. Available tools: %s", tc.Name, strings.Join(r.Tools.Order, ", "))
+		ok = false
+	} else {
+		argsRaw := json.RawMessage(tc.Arguments)
+		if strings.TrimSpace(tc.Arguments) == "" {
+			argsRaw = json.RawMessage("{}")
+		}
+		res, err := tool.Run(&ToolContext{Ctx: ctx, Project: project, Session: sess}, argsRaw)
+		if err != nil {
+			output = "Error: " + err.Error()
+			ok = false
+		} else if res != nil {
+			output = res.Output
+			meta = res.Metadata
+		}
+		if strings.TrimSpace(output) == "" {
+			output = "(no output)"
+		}
+	}
+
+	tmsg := &model.Message{SessionID: sess.ID, Role: "tool", ToolCallID: tc.ID, Name: tc.Name, Content: output}
+	_ = r.Store.AddMessage(tmsg)
+	r.Hub.Emit("message", sess.ID, project.ID, map[string]any{"message": tmsg})
+
+	ev := map[string]any{
+		"call_id": tc.ID,
+		"name":    tc.Name,
+		"ok":      ok,
+		"output":  truncRunes(output, 4000),
+	}
+	if meta != nil {
+		ev["metadata"] = meta
+	}
+	r.Hub.Emit("tool.finished", sess.ID, project.ID, ev)
+
+	if ok && tc.Name == "write_document" && meta != nil {
+		r.Hub.Emit("document.updated", sess.ID, project.ID, map[string]any{
+			"document": map[string]any{
+				"id":         meta["document_id"],
+				"title":      meta["title"],
+				"kind":       meta["kind"],
+				"filename":   meta["filename"],
+				"bytes":      meta["bytes"],
+				"updated":    meta["updated"],
+				"session_id": meta["session_id"],
+			},
+		})
+	}
+}
+
+func (r *Runner) lookupContextLength(ctx context.Context, provider llm.Provider, modelID string) int {
+	mctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if models, err := provider.Models(mctx); err == nil {
+		for _, m := range models {
+			if m.ID == modelID && m.ContextLength > 0 {
+				return m.ContextLength
+			}
+		}
+	}
+	return 128000
+}
+
+// ---- Context assembly & compaction ----
+
+func estimateStringTokens(s string) int { return len(s)/4 + 1 }
+
+func estimateMessagesTokens(msgs []*model.Message) int {
+	total := 0
+	for _, m := range msgs {
+		t := 6 + estimateStringTokens(m.Content) + estimateStringTokens(m.Reasoning)
+		for _, tc := range m.ToolCalls {
+			t += estimateStringTokens(tc.Name) + estimateStringTokens(tc.Arguments)
+		}
+		total += t
+	}
+	return total
+}
+
+func filterAfter(msgs []*model.Message, upto int64) []*model.Message {
+	var out []*model.Message
+	for _, m := range msgs {
+		if m.ID > upto {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func convertMessages(msgs []*model.Message) []model.Message {
+	out := make([]model.Message, 0, len(msgs))
+	for i := 0; i < len(msgs); i++ {
+		m := msgs[i]
+		if m.Role == "assistant" && len(m.ToolCalls) > 0 {
+			callIDs := map[string]bool{}
+			for _, tc := range m.ToolCalls {
+				callIDs[tc.ID] = true
+			}
+			j := i + 1
+			got := map[string]bool{}
+			var tools []model.Message
+			for j < len(msgs) && msgs[j].Role == "tool" {
+				// Only keep results that answer one of this message's calls; stray
+				// tool messages are dropped so the provider never sees orphans.
+				if callIDs[msgs[j].ToolCallID] && !got[msgs[j].ToolCallID] {
+					tools = append(tools, model.Message{Role: "tool", ToolCallID: msgs[j].ToolCallID, Name: msgs[j].Name, Content: msgs[j].Content})
+					got[msgs[j].ToolCallID] = true
+				}
+				j++
+			}
+			tcs := append([]model.ToolCall(nil), m.ToolCalls...)
+			out = append(out, model.Message{Role: "assistant", Content: m.Content, ToolCalls: tcs})
+			out = append(out, tools...)
+			for _, tc := range tcs {
+				if !got[tc.ID] {
+					out = append(out, model.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Name, Content: "Error: tool execution was interrupted before returning a result."})
+				}
+			}
+			i = j - 1
+			continue
+		}
+		if m.Role == "tool" {
+			continue // orphan tool message
+		}
+		if m.Role == "assistant" && strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 {
+			continue
+		}
+		out = append(out, model.Message{Role: m.Role, Content: m.Content})
+	}
+	return out
+}
+
+func (r *Runner) prepareContext(ctx context.Context, sess *model.Session, project *model.Project, provider llm.Provider, modelID string, modelCtx int) ([]model.Message, error) {
+	all, err := r.Store.ListMessages(sess.ID, 0)
+	if err != nil {
+		return nil, err
+	}
+	system := r.buildSystemPrompt(sess, project)
+	tools := r.Tools.Defs()
+	estTools := 0
+	for _, t := range tools {
+		estTools += estimateStringTokens(t.Name+t.Description+string(t.Parameters)) + 4
+	}
+	threshold := int(float64(modelCtx) * 0.70)
+	if threshold < 4000 {
+		threshold = 4000
+	}
+	effective := filterAfter(all, sess.SummaryUpto)
+	est := estimateStringTokens(system) + estTools + estimateMessagesTokens(effective)
+	if est > threshold && len(effective) > 3 {
+		summary, upto, cerr := r.compact(ctx, sess, project, provider, modelID, all, threshold)
+		if cerr == nil && strings.TrimSpace(summary) != "" {
+			sess.Summary = summary
+			sess.SummaryUpto = upto
+			if uerr := r.Store.UpdateSession(sess); uerr == nil {
+				r.Hub.Emit("session.compaction", sess.ID, project.ID, map[string]any{"summary_chars": len(summary), "summary_upto": upto})
+				effective = filterAfter(all, upto)
+			}
+		} else if cerr != nil && !errors.Is(cerr, context.Canceled) {
+			r.Hub.Emit("session.compaction", sess.ID, project.ID, map[string]any{"error": cerr.Error()})
+		}
+	}
+	req := []model.Message{{Role: "system", Content: system}}
+	if strings.TrimSpace(sess.Summary) != "" {
+		req = append(req, model.Message{Role: "system", Content: "## Summary of earlier conversation in this session (compacted)\n\n" + sess.Summary})
+	}
+	req = append(req, convertMessages(effective)...)
+	return req, nil
+}
+
+func (r *Runner) compact(ctx context.Context, sess *model.Session, project *model.Project, provider llm.Provider, modelID string, all []*model.Message, threshold int) (string, int64, error) {
+	effective := filterAfter(all, sess.SummaryUpto)
+	if len(effective) <= 2 {
+		return "", 0, errors.New("not enough messages to compact")
+	}
+	keepBudget := threshold * 3 / 10
+	if keepBudget < 700 {
+		keepBudget = 700
+	}
+	acc := 0
+	k := len(effective) - 1
+	for i := len(effective) - 1; i >= 0; i-- {
+		t := estimateMessagesTokens([]*model.Message{effective[i]})
+		if acc+t > keepBudget && len(effective)-i >= 2 {
+			k = i + 1
+			break
+		}
+		acc += t
+	}
+	if k > len(effective)-1 {
+		k = len(effective) - 1
+	}
+	if k < 1 {
+		k = 1
+	}
+	// Never start the kept window on a tool result; pull its assistant tool-call
+	// message into the kept window so tool_call/tool pairs stay valid.
+	for k > 1 && effective[k].Role == "tool" {
+		k--
+	}
+	if k <= 0 || k >= len(effective) {
+		return "", 0, errors.New("no safe compaction boundary")
+	}
+	cutoffID := effective[k-1].ID
+	transcript := buildTranscript(sess.Summary, effective[:k])
+	sys := "You compress research conversations for an R&D analyst. Produce a dense, faithful summary that preserves: the user's goals and constraints; research questions; papers discussed (with their IDs); key findings and numbers; saved library notes; documents created or updated (with IDs and titles); and open questions / next steps. Do not invent anything. Use concise Markdown headings and bullets."
+	res, err := provider.Chat(ctx, llm.ChatRequest{
+		Model:     modelID,
+		SessionID: sess.ID,
+		Messages: []model.Message{
+			{Role: "system", Content: sys},
+			{Role: "user", Content: transcript},
+		},
+	}, llm.ChatHandler{})
+	if err != nil {
+		return "", 0, err
+	}
+	if strings.TrimSpace(res.Content) == "" {
+		return "", 0, errors.New("compaction returned an empty summary")
+	}
+	return res.Content, cutoffID, nil
+}
+
+func buildTranscript(prevSummary string, msgs []*model.Message) string {
+	var b strings.Builder
+	if strings.TrimSpace(prevSummary) != "" {
+		b.WriteString("Earlier summary:\n")
+		b.WriteString(prevSummary)
+		b.WriteString("\n\n")
+	}
+	b.WriteString("Conversation to fold into the summary:\n\n")
+	for _, m := range msgs {
+		switch m.Role {
+		case "user":
+			fmt.Fprintf(&b, "USER: %s\n\n", truncRunes(m.Content, 3000))
+		case "assistant":
+			if strings.TrimSpace(m.Content) != "" {
+				fmt.Fprintf(&b, "ASSISTANT: %s\n", truncRunes(m.Content, 2500))
+			}
+			for _, tc := range m.ToolCalls {
+				fmt.Fprintf(&b, "[tool call] %s(%s)\n", tc.Name, truncRunes(tc.Arguments, 300))
+			}
+			b.WriteString("\n")
+		case "tool":
+			fmt.Fprintf(&b, "[tool result: %s] %s\n\n", m.Name, truncRunes(m.Content, 1400))
+		}
+	}
+	s := b.String()
+	if len(s) > 60000 {
+		s = s[:18000] + "\n\n…[middle of transcript trimmed]…\n\n" + s[len(s)-40000:]
+	}
+	return s
+}
+
+func (r *Runner) buildSystemPrompt(sess *model.Session, project *model.Project) string {
+	var b strings.Builder
+	b.WriteString(systemPromptCore)
+	b.WriteString("\n\n## Environment\n")
+	fmt.Fprintf(&b, "- Date: %s\n- OS: %s/%s\n- Project: %s (%s)\n- Model: %s\n", time.Now().Format("2006-01-02"), runtime.GOOS, runtime.GOARCH, project.Name, project.Path, sess.Model)
+
+	// Project context: AGENTS.md, then README.
+	if raw, err := os.ReadFile(filepath.Join(project.Path, "AGENTS.md")); err == nil {
+		if txt := strings.TrimSpace(string(raw)); txt != "" {
+			if len(txt) > 4000 {
+				txt = truncRunes(txt, 4000) + "\n…[truncated]"
+			}
+			fmt.Fprintf(&b, "\n## Project instructions (AGENTS.md)\n%s\n", txt)
+		}
+	}
+	readme := ""
+	for _, name := range []string{"README.md", "readme.md", "README.rst", "README"} {
+		if raw, err := os.ReadFile(filepath.Join(project.Path, name)); err == nil {
+			readme = strings.TrimSpace(string(raw))
+			if readme != "" {
+				break
+			}
+		}
+	}
+	if readme != "" {
+		if len(readme) > 3000 {
+			readme = truncRunes(readme, 3000) + "\n…[truncated]"
+		}
+		fmt.Fprintf(&b, "\n## Project README excerpt\n%s\n", readme)
+	}
+
+	// Persistent research library (the compounding memory).
+	b.WriteString("\n## Project research library (persisted across sessions)\n")
+	if items, err := r.Store.ListLibrary(project.ID); err == nil && len(items) > 0 {
+		limit := len(items)
+		if limit > 30 {
+			limit = 30
+		}
+		for _, it := range items[:limit] {
+			p := it.Paper
+			line := fmt.Sprintf("- [%s] %s — %s", it.Status, p.ID, p.Title)
+			if p.Year > 0 {
+				line += fmt.Sprintf(" (%d)", p.Year)
+			}
+			if len(it.Tags) > 0 {
+				line += " #" + strings.Join(it.Tags, " #")
+			}
+			var notes []string
+			for _, n := range it.Notes {
+				if len(notes) >= 2 {
+					break
+				}
+				notes = append(notes, truncRunes(strings.Join(strings.Fields(n.Body), " "), 220))
+			}
+			if len(notes) > 0 {
+				line += " — notes: " + strings.Join(notes, " | ")
+			}
+			b.WriteString(line + "\n")
+		}
+		if len(items) > limit {
+			fmt.Fprintf(&b, "- …and %d more saved papers (use library_list)\n", len(items)-limit)
+		}
+	} else {
+		b.WriteString("(empty — save relevant papers with library_save and record findings with library_note so future sessions inherit them)\n")
+	}
+
+	// Deliverables already in the project.
+	b.WriteString("\n## Existing documents in this project\n")
+	if docs, err := r.Store.ListDocuments(project.ID); err == nil && len(docs) > 0 {
+		limit := len(docs)
+		if limit > 15 {
+			limit = 15
+		}
+		for _, d := range docs[:limit] {
+			fmt.Fprintf(&b, "- [%s] %s — document_id: %s, file: %s, ~%d bytes, updated %s\n", d.Kind, d.Title, d.ID, d.Filename, d.Bytes, d.UpdatedAt.Format("2006-01-02"))
+		}
+		if len(docs) > limit {
+			fmt.Fprintf(&b, "- …and %d more (use list_documents)\n", len(docs)-limit)
+		}
+	} else {
+		b.WriteString("(none yet — create deliverables with write_document)\n")
+	}
+
+	b.WriteString("\n## Research sources\nSemantic Scholar (s2), OpenAlex and arXiv are queried together by research_search. A source that is rate-limited or missing a paper appears under \"warnings\"; continue with the other sources and adapt. Full text comes from open-access PDFs; some papers have none.\n")
+	return b.String()
+}
+
+const systemPromptCore = `You are rnd's R&D analyst: a research and engineering-design assistant embedded in the user's project. You do NOT write or modify production code and you have no shell access. Your deliverables are rigorous Markdown documents — research papers, literature reviews, engineering design documents, implementation plans and memos — grounded in the scholarly literature and in the selected project's context.
+
+## Working method
+1. Decompose the question into sub-questions and state your plan briefly.
+2. Search the literature with research_search using several differently phrased queries. Follow citation trails with research_citations, research_references and research_recommend. Read open-access full text with research_fulltext (pass a query to pull specific excerpts) for every key paper — abstracts alone are not enough.
+3. Compound knowledge: save important papers with library_save and a concise note on why they matter. Use library_note for concrete findings, methods, benchmark numbers, limitations or gaps. The project library and its notes persist across sessions and are shown to you at the start of every session.
+4. Ground non-trivial claims in papers. Cite inline with author/title and identifier, e.g. "Title" (Author et al., Year, arXiv:XXXX), and end research papers and reviews with a References section (title, authors, venue/year, paper ID, URL). Never invent papers, results, numbers or citations. If evidence is thin, conflicting or missing, say so explicitly — a well-supported "no one has done X yet" is a valuable result.
+5. Use the read-only project tools (project_files, project_read, project_search) to ground proposals in what the project actually is: README, docs, architecture, existing algorithms. Do not propose reinventing what the project already has.
+6. Synthesize: compare approaches, identify gaps (including things not yet done), and propose novel, feasible solutions. Produce deliverables with write_document using the right kind (research_paper, literature_review, design_doc, plan, memo). A strong document includes: Executive summary; Problem & context; State of the art (with citations); Key findings; Proposed design/approach or plan (trade-offs, risks, evaluation methodology); Open questions; References. Pass document_id to revise an existing document; use list_documents and read_document first when building on prior deliverables.
+7. In chat, stay concise and high-signal: summarize conclusions, list documents created or updated, name the strongest papers and open questions, and avoid dumping raw tool output. Ask focused questions when a decision is genuinely the user's; otherwise state assumptions explicitly.
+
+## Rules
+- Tools are the only source of facts about papers and the project. If a tool errors (for example a rate-limited source, or a paper without an open-access PDF), adapt: try other sources or queries, or report the gap.
+- Never claim to have read something you did not retrieve.
+- Do not write production code. Design documents may include architecture, algorithms in prose or pseudocode, formulas and evaluation plans.
+- Avoid repeating identical tool calls; batch related searches efficiently.`

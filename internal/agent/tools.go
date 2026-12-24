@@ -1,0 +1,1296 @@
+// Package agent implements rnd's built-in R&D analyst: a cloud-LLM loop with
+// read-only project context, scholarly research tools, a persistent project
+// research library and Markdown document authoring. It never edits code or
+// runs shell commands.
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/keith/rnd/internal/llm"
+	"github.com/keith/rnd/internal/model"
+	"github.com/keith/rnd/internal/research"
+	"github.com/keith/rnd/internal/store"
+)
+
+type ToolContext struct {
+	Ctx     context.Context
+	Project *model.Project
+	Session *model.Session
+}
+
+type ToolResult struct {
+	Output   string
+	Metadata map[string]any
+}
+
+type Tool struct {
+	Name        string
+	Description string
+	Parameters  json.RawMessage
+	Run         func(tc *ToolContext, args json.RawMessage) (*ToolResult, error)
+}
+
+type Toolbox struct {
+	Order    []string
+	Tools    map[string]*Tool
+	Store    *store.Store
+	Research *research.Service
+}
+
+func NewToolbox(st *store.Store, rs *research.Service) *Toolbox {
+	tb := &Toolbox{Tools: map[string]*Tool{}, Store: st, Research: rs}
+	for _, t := range []*Tool{
+		tb.researchSearchTool(),
+		tb.researchPaperTool(),
+		tb.researchCitationsTool(),
+		tb.researchReferencesTool(),
+		tb.researchRecommendTool(),
+		tb.researchFulltextTool(),
+		tb.librarySaveTool(),
+		tb.libraryListTool(),
+		tb.libraryNoteTool(),
+		tb.projectFilesTool(),
+		tb.projectReadTool(),
+		tb.projectSearchTool(),
+		tb.writeDocumentTool(),
+		tb.readDocumentTool(),
+		tb.listDocumentsTool(),
+	} {
+		tb.add(t)
+	}
+	return tb
+}
+
+func (tb *Toolbox) add(t *Tool) {
+	tb.Tools[t.Name] = t
+	tb.Order = append(tb.Order, t.Name)
+}
+
+func (tb *Toolbox) Defs() []llm.ToolDef {
+	out := make([]llm.ToolDef, 0, len(tb.Order))
+	for _, name := range tb.Order {
+		t := tb.Tools[name]
+		out = append(out, llm.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
+	}
+	return out
+}
+
+func (tb *Toolbox) Get(name string) *Tool { return tb.Tools[name] }
+
+func mustSchema(s string) json.RawMessage {
+	var v any
+	if err := json.Unmarshal([]byte(s), &v); err != nil {
+		panic("invalid tool schema: " + err.Error())
+	}
+	// Compact it so tool definitions stay token-efficient.
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func jsonOut(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf(`{"error":%q}`, err.Error())
+	}
+	return string(b)
+}
+
+func unmarshalArgs(args json.RawMessage, dst any) error {
+	raw := bytes.TrimSpace(args)
+	if len(raw) == 0 {
+		raw = []byte("{}")
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return fmt.Errorf("invalid arguments: %v", err)
+	}
+	return nil
+}
+
+func truncRunes(s string, n int) string {
+	if n <= 0 || utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:n]) + "…"
+}
+
+// ---- Research tools ----
+
+func compactPaper(p *model.Paper, withAbstract bool) map[string]any {
+	m := map[string]any{"paper_id": p.ID, "title": p.Title}
+	if p.Year > 0 {
+		m["year"] = p.Year
+	}
+	if p.Venue != "" {
+		m["venue"] = p.Venue
+	}
+	if p.CitationCnt > 0 {
+		m["citations"] = p.CitationCnt
+	}
+	if p.TLDR != "" {
+		m["tldr"] = p.TLDR
+	}
+	if len(p.Authors) > 0 {
+		var names []string
+		for i, a := range p.Authors {
+			if i >= 4 {
+				names = append(names, "et al.")
+				break
+			}
+			names = append(names, a.Name)
+		}
+		m["authors"] = strings.Join(names, ", ")
+	}
+	if p.ArxivID != "" {
+		m["arxiv_id"] = p.ArxivID
+	}
+	if p.DOI != "" {
+		m["doi"] = p.DOI
+	}
+	if p.PDFURL != "" {
+		m["pdf_url"] = p.PDFURL
+	}
+	if len(p.Sources) > 0 {
+		m["sources"] = strings.Join(p.Sources, ",")
+	}
+	if withAbstract && p.Abstract != "" {
+		m["abstract"] = truncRunes(p.Abstract, 5000)
+	}
+	return m
+}
+
+func (tb *Toolbox) researchSearchTool() *Tool {
+	return &Tool{
+		Name:        "research_search",
+		Description: "Search scholarly literature across Semantic Scholar (s2), OpenAlex and arXiv. Results are merged and de-duplicated. Returns paper_id values for research_paper, research_citations, research_references, research_recommend, research_fulltext and library_save. Use several differently phrased queries for good coverage.",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{
+				"query":{"type":"string","description":"Search query (topic, method or paper title)"},
+				"sources":{"type":"array","items":{"type":"string","enum":["s2","openalex","arxiv"]},"description":"Optional subset of sources (default: all)"},
+				"limit":{"type":"integer","minimum":1,"maximum":20,"description":"Number of merged results (default 8)"}
+			},
+			"required":["query"],
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				Query   string   `json:"query"`
+				Sources []string `json:"sources"`
+				Limit   int      `json:"limit"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.Query) == "" {
+				return nil, errors.New("query is required")
+			}
+			if a.Limit <= 0 {
+				a.Limit = 8
+			}
+			if a.Limit > 20 {
+				a.Limit = 20
+			}
+			res, err := tb.Research.Search(tc.Ctx, a.Query, research.SearchOptions{Sources: a.Sources, Limit: a.Limit})
+			if err != nil {
+				return nil, err
+			}
+			papers := make([]any, 0, len(res.Papers))
+			for _, p := range res.Papers {
+				papers = append(papers, compactPaper(p, false))
+			}
+			out := map[string]any{"query": res.Query, "count": len(papers), "papers": papers, "per_source": res.PerSource}
+			if len(res.Warnings) > 0 {
+				out["warnings"] = res.Warnings
+			}
+			return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"count": len(papers), "warnings": res.Warnings}}, nil
+		},
+	}
+}
+
+func (tb *Toolbox) researchPaperTool() *Tool {
+	return &Tool{
+		Name:        "research_paper",
+		Description: "Get full metadata (abstract, TLDR, authors, venue, citation counts, identifiers, open-access PDF link) for one paper. Accepts any paper_id returned by search or any DOI, arXiv ID, Semantic Scholar ID or OpenAlex ID.",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{"paper_id":{"type":"string","description":"Paper identifier (paper_id from search, DOI, arXiv ID, S2 ID or OpenAlex ID)"}},
+			"required":["paper_id"],
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				PaperID string `json:"paper_id"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.PaperID) == "" {
+				return nil, errors.New("paper_id is required")
+			}
+			p, err := tb.Research.GetPaper(tc.Ctx, a.PaperID, false)
+			if err != nil {
+				return nil, err
+			}
+			out := compactPaper(p, true)
+			out["fields_of_study"] = p.Fields
+			out["influential_citations"] = p.Influential
+			out["references_count"] = p.RefCount
+			out["url"] = p.URL
+			if p.S2ID != "" {
+				out["s2_id"] = p.S2ID
+			}
+			if p.OpenAlexID != "" {
+				out["openalex_id"] = p.OpenAlexID
+			}
+			return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"paper_id": p.ID}}, nil
+		},
+	}
+}
+
+func citationItems(items []model.Citation) []any {
+	out := make([]any, 0, len(items))
+	for _, c := range items {
+		if c.Paper == nil {
+			continue
+		}
+		m := compactPaper(c.Paper, false)
+		if len(c.Contexts) > 0 {
+			ctxs := make([]string, 0, 3)
+			for i, s := range c.Contexts {
+				if i >= 3 {
+					break
+				}
+				ctxs = append(ctxs, truncRunes(strings.TrimSpace(s), 280))
+			}
+			m["citation_contexts"] = ctxs
+		}
+		if len(c.Intents) > 0 {
+			m["intents"] = c.Intents
+		}
+		if c.IsInfluential {
+			m["influential"] = true
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func (tb *Toolbox) relatedTool(kind string) *Tool {
+	desc := "List papers that cite a paper (who built on it). Includes citation contexts when available. Use to trace impact and find follow-up work."
+	if kind == "references" {
+		desc = "List papers referenced by a paper (its foundations). Use to trace the lineage of an idea."
+	}
+	return &Tool{
+		Name:        "research_" + kind,
+		Description: desc,
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{
+				"paper_id":{"type":"string","description":"Paper identifier"},
+				"limit":{"type":"integer","minimum":1,"maximum":50,"description":"Maximum items (default 20)"},
+				"offset":{"type":"integer","minimum":0,"description":"Offset for pagination (default 0)"}
+			},
+			"required":["paper_id"],
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				PaperID string `json:"paper_id"`
+				Limit   int    `json:"limit"`
+				Offset  int    `json:"offset"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.PaperID) == "" {
+				return nil, errors.New("paper_id is required")
+			}
+			if a.Limit <= 0 {
+				a.Limit = 20
+			}
+			if a.Limit > 50 {
+				a.Limit = 50
+			}
+			var res *research.RelatedResult
+			var err error
+			if kind == "citations" {
+				res, err = tb.Research.Citations(tc.Ctx, a.PaperID, a.Limit, a.Offset, false)
+			} else {
+				res, err = tb.Research.References(tc.Ctx, a.PaperID, a.Limit, a.Offset, false)
+			}
+			if err != nil {
+				return nil, err
+			}
+			items := citationItems(res.Items)
+			out := map[string]any{"paper_id": res.PaperID, "source": res.Source, "count": len(items), kind: items}
+			if len(res.Warnings) > 0 {
+				out["warnings"] = res.Warnings
+			}
+			return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"count": len(items), "source": res.Source}}, nil
+		},
+	}
+}
+
+func (tb *Toolbox) researchCitationsTool() *Tool  { return tb.relatedTool("citations") }
+func (tb *Toolbox) researchReferencesTool() *Tool { return tb.relatedTool("references") }
+
+func (tb *Toolbox) researchRecommendTool() *Tool {
+	return &Tool{
+		Name:        "research_recommend",
+		Description: "Get related-work recommendations for a paper (similar, relevant literature). Useful for broadening a literature review or finding adjacent approaches.",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{
+				"paper_id":{"type":"string","description":"Paper identifier"},
+				"limit":{"type":"integer","minimum":1,"maximum":25,"description":"Number of recommendations (default 10)"}
+			},
+			"required":["paper_id"],
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				PaperID string `json:"paper_id"`
+				Limit   int    `json:"limit"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.PaperID) == "" {
+				return nil, errors.New("paper_id is required")
+			}
+			if a.Limit <= 0 {
+				a.Limit = 10
+			}
+			if a.Limit > 25 {
+				a.Limit = 25
+			}
+			res, err := tb.Research.Recommend(tc.Ctx, a.PaperID, a.Limit, false)
+			if err != nil {
+				return nil, err
+			}
+			papers := make([]any, 0, len(res.Papers))
+			for _, p := range res.Papers {
+				papers = append(papers, compactPaper(p, false))
+			}
+			out := map[string]any{"paper_id": res.PaperID, "source": res.Source, "count": len(papers), "papers": papers}
+			if len(res.Warnings) > 0 {
+				out["warnings"] = res.Warnings
+			}
+			return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"count": len(papers), "source": res.Source}}, nil
+		},
+	}
+}
+
+func (tb *Toolbox) researchFulltextTool() *Tool {
+	return &Tool{
+		Name:        "research_fulltext",
+		Description: "Download the open-access PDF of a paper, extract its text and either return the opening text or search inside it for relevant excerpts (pass query). Use this to read methods, results, limitations and numbers in detail — not just abstracts. If no open-access PDF is available the tool returns an error.",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{
+				"paper_id":{"type":"string","description":"Paper identifier"},
+				"query":{"type":"string","description":"Optional terms to find inside the paper; returns matching excerpts"},
+				"max_chars":{"type":"integer","minimum":1000,"maximum":30000,"description":"Max characters returned when no query is given (default 12000)"}
+			},
+			"required":["paper_id"],
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				PaperID  string `json:"paper_id"`
+				Query    string `json:"query"`
+				MaxChars int    `json:"max_chars"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.PaperID) == "" {
+				return nil, errors.New("paper_id is required")
+			}
+			if a.MaxChars <= 0 {
+				a.MaxChars = 12000
+			}
+			if a.MaxChars > 30000 {
+				a.MaxChars = 30000
+			}
+			ft, err := tb.Research.FullText(tc.Ctx, a.PaperID, false)
+			if err != nil {
+				return nil, err
+			}
+			text := ft.Text
+			out := map[string]any{"paper_id": ft.PaperID, "title": ft.Title, "pdf_url": ft.PDFURL, "total_chars": ft.Chars}
+			if q := strings.TrimSpace(a.Query); q != "" {
+				excerpts := research.FindExcerpts(text, q, 6)
+				out["query"] = q
+				out["excerpts"] = excerpts
+				if len(excerpts) == 0 {
+					out["note"] = "No paragraphs matched the query. Here is the opening text instead."
+					out["text"] = truncRunes(text, a.MaxChars)
+				}
+			} else {
+				truncated := utf8.RuneCountInString(text) > a.MaxChars
+				out["text"] = truncRunes(text, a.MaxChars)
+				out["truncated"] = truncated
+				if truncated {
+					out["note"] = "Text truncated. Pass a query to jump to specific sections, or increase max_chars."
+				}
+			}
+			return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"chars": ft.Chars}}, nil
+		},
+	}
+}
+
+// ---- Library tools ----
+
+var validStatuses = []string{"inbox", "reading", "used", "cited", "discarded"}
+
+func normalizeStatus(s string) (string, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return "", nil
+	}
+	for _, v := range validStatuses {
+		if s == v {
+			return s, nil
+		}
+	}
+	return "", fmt.Errorf("invalid status %q (valid: %s)", s, strings.Join(validStatuses, ", "))
+}
+
+func (tb *Toolbox) librarySaveTool() *Tool {
+	return &Tool{
+		Name:        "library_save",
+		Description: "Save a paper to the selected project's persistent research library, with optional reading status, tags and a note explaining why it matters to the project. The library and its notes are carried into every future session for this project (this is how research compounds). Saves are idempotent updates.",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{
+				"paper_id":{"type":"string","description":"Paper identifier"},
+				"status":{"type":"string","enum":["inbox","reading","used","cited","discarded"],"description":"Reading status (default: keep existing, or inbox for new)"},
+				"tags":{"type":"array","items":{"type":"string"},"description":"Short topic tags"},
+				"note":{"type":"string","description":"Why this paper matters / key findings to remember"}
+			},
+			"required":["paper_id"],
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				PaperID string   `json:"paper_id"`
+				Status  string   `json:"status"`
+				Tags    []string `json:"tags"`
+				Note    string   `json:"note"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.PaperID) == "" {
+				return nil, errors.New("paper_id is required")
+			}
+			status, err := normalizeStatus(a.Status)
+			if err != nil {
+				return nil, err
+			}
+			p, err := tb.Research.GetPaper(tc.Ctx, a.PaperID, false)
+			if err != nil {
+				return nil, err
+			}
+			if err := tb.Store.AddToLibrary(tc.Project.ID, p.ID, status, strings.Join(a.Tags, ",")); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.Note) != "" {
+				if _, err := tb.Store.AddNote(tc.Project.ID, p.ID, a.Note); err != nil {
+					return nil, err
+				}
+			}
+			item, _ := tb.Store.GetLibraryItem(tc.Project.ID, p.ID)
+			out := map[string]any{"ok": true, "paper_id": p.ID, "title": p.Title}
+			if item != nil {
+				out["status"] = item.Status
+				out["tags"] = item.Tags
+				out["notes_count"] = len(item.Notes)
+			}
+			return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"paper_id": p.ID, "status": status}}, nil
+		},
+	}
+}
+
+func libraryItemSummary(it *model.LibraryItem) map[string]any {
+	m := compactPaper(it.Paper, false)
+	m["paper_id"] = it.Paper.ID
+	m["status"] = it.Status
+	if len(it.Tags) > 0 {
+		m["tags"] = it.Tags
+	}
+	if len(it.Notes) > 0 {
+		notes := make([]string, 0, len(it.Notes))
+		for _, n := range it.Notes {
+			notes = append(notes, truncRunes(n.Body, 500))
+		}
+		m["notes"] = notes
+	}
+	return m
+}
+
+func (tb *Toolbox) libraryListTool() *Tool {
+	return &Tool{
+		Name:        "library_list",
+		Description: "List papers saved in this project's research library, including notes and status. Optionally filter by status or tag.",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{
+				"status":{"type":"string","enum":["inbox","reading","used","cited","discarded"],"description":"Filter by status"},
+				"tag":{"type":"string","description":"Filter by tag"}
+			},
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				Status string `json:"status"`
+				Tag    string `json:"tag"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			items, err := tb.Store.ListLibrary(tc.Project.ID)
+			if err != nil {
+				return nil, err
+			}
+			tag := strings.ToLower(strings.TrimSpace(a.Tag))
+			status := strings.ToLower(strings.TrimSpace(a.Status))
+			out := make([]any, 0, len(items))
+			for _, it := range items {
+				if status != "" && it.Status != status {
+					continue
+				}
+				if tag != "" && !containsFold(it.Tags, tag) {
+					continue
+				}
+				out = append(out, libraryItemSummary(it))
+				if len(out) >= 60 {
+					break
+				}
+			}
+			return &ToolResult{Output: jsonOut(map[string]any{"count": len(out), "items": out}), Metadata: map[string]any{"count": len(out)}}, nil
+		},
+	}
+}
+
+func containsFold(list []string, v string) bool {
+	for _, x := range list {
+		if strings.EqualFold(x, v) {
+			return true
+		}
+	}
+	return false
+}
+
+func (tb *Toolbox) libraryNoteTool() *Tool {
+	return &Tool{
+		Name:        "library_note",
+		Description: "Append a finding, method detail, number or limitation to a paper's notes in the project library (adds the paper to the library if needed). Use this to compound specific evidence for later sessions and documents.",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{
+				"paper_id":{"type":"string","description":"Paper identifier"},
+				"note":{"type":"string","description":"The note to store, with enough context to be useful later"}
+			},
+			"required":["paper_id","note"],
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				PaperID string `json:"paper_id"`
+				Note    string `json:"note"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.Note) == "" {
+				return nil, errors.New("note is required")
+			}
+			p, err := tb.Research.GetPaper(tc.Ctx, a.PaperID, false)
+			if err != nil {
+				return nil, err
+			}
+			if err := tb.Store.AddToLibrary(tc.Project.ID, p.ID, "", ""); err != nil {
+				return nil, err
+			}
+			n, err := tb.Store.AddNote(tc.Project.ID, p.ID, a.Note)
+			if err != nil {
+				return nil, err
+			}
+			return &ToolResult{Output: jsonOut(map[string]any{"ok": true, "paper_id": p.ID, "note_id": n.ID})}, nil
+		},
+	}
+}
+
+// ---- Project context tools (read-only) ----
+
+func resolveInside(root, rel string) (string, string, error) {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
+		rootAbs = resolved
+	}
+	var cand string
+	rel = strings.TrimSpace(rel)
+	if rel == "" {
+		cand = rootAbs
+	} else if filepath.IsAbs(rel) {
+		cand = filepath.Clean(rel)
+	} else {
+		cand = filepath.Join(rootAbs, rel)
+	}
+	cand = filepath.Clean(cand)
+	// Resolve symlinks on the longest existing prefix to prevent escapes.
+	resolved := cand
+	if r, err := filepath.EvalSymlinks(cand); err == nil {
+		resolved = r
+	} else {
+		parent := filepath.Dir(cand)
+		if rp, perr := filepath.EvalSymlinks(parent); perr == nil {
+			resolved = filepath.Join(rp, filepath.Base(cand))
+		}
+	}
+	r, err := filepath.Rel(rootAbs, resolved)
+	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		return "", "", fmt.Errorf("path %q is outside the project directory", rel)
+	}
+	return resolved, filepath.ToSlash(r), nil
+}
+
+var skipDirs = map[string]bool{
+	".git": true, "node_modules": true, ".venv": true, "venv": true, "vendor": true,
+	"__pycache__": true, ".next": true, ".cache": true, "target": true, "dist": true, "build": true,
+	".idea": true, ".mypy_cache": true, ".pytest_cache": true, ".tox": true,
+}
+
+func globToRegexp(pattern string) (*regexp.Regexp, error) {
+	p := strings.TrimSpace(pattern)
+	p = strings.TrimPrefix(p, "./")
+	if p == "" || p == "**" || p == "**/*" || p == "*" && false {
+		return regexp.Compile(`.*`)
+	}
+	var b strings.Builder
+	b.WriteString("^")
+	for i := 0; i < len(p); {
+		c := p[i]
+		switch c {
+		case '*':
+			if i+1 < len(p) && p[i+1] == '*' {
+				if i+2 < len(p) && p[i+2] == '/' {
+					b.WriteString("(?:.*/)?")
+					i += 3
+				} else {
+					b.WriteString(".*")
+					i += 2
+				}
+			} else {
+				b.WriteString("[^/]*")
+				i++
+			}
+		case '?':
+			b.WriteString("[^/]")
+			i++
+		case '[':
+			j := i + 1
+			for j < len(p) && p[j] != ']' {
+				j++
+			}
+			if j >= len(p) {
+				b.WriteString(`\[`)
+				i++
+			} else {
+				inner := p[i+1 : j]
+				if strings.HasPrefix(inner, "!") {
+					inner = "^" + inner[1:]
+				}
+				b.WriteString("[" + inner + "]")
+				i = j + 1
+			}
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+			i++
+		}
+	}
+	b.WriteString("$")
+	return regexp.Compile(b.String())
+}
+
+func (tb *Toolbox) projectFilesTool() *Tool {
+	return &Tool{
+		Name:        "project_files",
+		Description: "List files in the selected project (read-only), optionally filtered by a glob pattern (supports **, * and ?). Heavy directories such as .git, node_modules, vendor, dist and build are skipped. Use this to discover READMEs, docs and relevant source files before reading them.",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{
+				"glob":{"type":"string","description":"Glob pattern relative to the project root (default **/*)"},
+				"path":{"type":"string","description":"Optional subdirectory to restrict the listing"},
+				"max_results":{"type":"integer","minimum":1,"maximum":500,"description":"Maximum files to return (default 200)"}
+			},
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				Glob       string `json:"glob"`
+				Path       string `json:"path"`
+				MaxResults int    `json:"max_results"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			if a.MaxResults <= 0 {
+				a.MaxResults = 200
+			}
+			if a.MaxResults > 500 {
+				a.MaxResults = 500
+			}
+			if strings.TrimSpace(a.Glob) == "" {
+				a.Glob = "**/*"
+			}
+			re, err := globToRegexp(a.Glob)
+			if err != nil {
+				return nil, fmt.Errorf("invalid glob: %v", err)
+			}
+			root := tc.Project.Path
+			start, _, err := resolveInside(root, a.Path)
+			if err != nil {
+				return nil, err
+			}
+			st, err := os.Stat(start)
+			if err != nil {
+				return nil, err
+			}
+			if !st.IsDir() {
+				start = filepath.Dir(start)
+			}
+			basenameOnly := !strings.Contains(strings.TrimPrefix(a.Glob, "./"), "/")
+			var files []string
+			truncated := false
+			err = filepath.WalkDir(start, func(path string, d fs.DirEntry, werr error) error {
+				if werr != nil {
+					if d != nil && d.IsDir() {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if d.IsDir() {
+					if path != start && (skipDirs[d.Name()] || d.Name() == ".git") {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				rel, rerr := filepath.Rel(root, path)
+				if rerr != nil {
+					return nil
+				}
+				relSlash := filepath.ToSlash(rel)
+				match := re.MatchString(relSlash)
+				if !match && basenameOnly {
+					match = re.MatchString(filepath.Base(relSlash))
+				}
+				if match {
+					if len(files) >= a.MaxResults {
+						truncated = true
+						return fs.SkipAll
+					}
+					files = append(files, relSlash)
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, err
+			}
+			sort.Strings(files)
+			out := map[string]any{"count": len(files), "files": files, "truncated": truncated}
+			if truncated {
+				out["note"] = "More files matched than max_results; narrow the glob or path."
+			}
+			return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"count": len(files)}}, nil
+		},
+	}
+}
+
+func (tb *Toolbox) projectReadTool() *Tool {
+	return &Tool{
+		Name:        "project_read",
+		Description: "Read a text file from the selected project (read-only): README, docs, configs, specs or source code — useful for grounding design proposals in what the project actually does. Returns numbered lines; use offset and limit for large files.",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{
+				"path":{"type":"string","description":"File path relative to the project root"},
+				"offset":{"type":"integer","minimum":1,"description":"First line to return (1-based, default 1)"},
+				"limit":{"type":"integer","minimum":1,"maximum":1000,"description":"Maximum lines to return (default 300)"}
+			},
+			"required":["path"],
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				Path   string `json:"path"`
+				Offset int    `json:"offset"`
+				Limit  int    `json:"limit"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.Path) == "" {
+				return nil, errors.New("path is required")
+			}
+			full, rel, err := resolveInside(tc.Project.Path, a.Path)
+			if err != nil {
+				return nil, err
+			}
+			st, err := os.Stat(full)
+			if err != nil {
+				return nil, fmt.Errorf("cannot read %s: %v", rel, err)
+			}
+			if st.IsDir() {
+				return nil, fmt.Errorf("%s is a directory; use project_files to list its contents", rel)
+			}
+			const maxFile = 2 << 20
+			if st.Size() > maxFile {
+				return nil, fmt.Errorf("%s is %.1f MB (too large; use project_search or read a subset)", rel, float64(st.Size())/(1<<20))
+			}
+			raw, err := os.ReadFile(full)
+			if err != nil {
+				return nil, err
+			}
+			if idx := bytes.IndexByte(raw[:min(len(raw), 8192)], 0); idx >= 0 {
+				return nil, fmt.Errorf("%s looks like a binary file", rel)
+			}
+			if a.Offset <= 0 {
+				a.Offset = 1
+			}
+			if a.Limit <= 0 {
+				a.Limit = 300
+			}
+			if a.Limit > 1000 {
+				a.Limit = 1000
+			}
+			lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+			total := len(lines)
+			if a.Offset > total {
+				return nil, fmt.Errorf("offset %d is beyond the end of the file (%d lines)", a.Offset, total)
+			}
+			end := min(total, a.Offset-1+a.Limit)
+			var b strings.Builder
+			fmt.Fprintf(&b, "%s (lines %d-%d of %d)\n", rel, a.Offset, end, total)
+			for i := a.Offset - 1; i < end; i++ {
+				line := lines[i]
+				if len(line) > 2000 {
+					line = line[:2000] + "… [line truncated]"
+				}
+				fmt.Fprintf(&b, "%5d\t%s\n", i+1, line)
+			}
+			if end < total {
+				fmt.Fprintf(&b, "... (%d more lines; call project_read with offset=%d to continue)\n", total-end, end+1)
+			}
+			return &ToolResult{Output: b.String(), Metadata: map[string]any{"path": rel, "lines": total}}, nil
+		},
+	}
+}
+
+func (tb *Toolbox) projectSearchTool() *Tool {
+	return &Tool{
+		Name:        "project_search",
+		Description: "Search text/regex patterns across the selected project (read-only, respects .gitignore when ripgrep is available). Use to locate features, algorithms or terminology in the project that relate to the research question.",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{
+				"pattern":{"type":"string","description":"Regular expression (or literal text when literal=true)"},
+				"path":{"type":"string","description":"Optional subdirectory or file to search"},
+				"glob":{"type":"string","description":"Optional filename glob filter, e.g. *.md or **/*.py"},
+				"case_sensitive":{"type":"boolean","description":"Case-sensitive search (default false)"},
+				"literal":{"type":"boolean","description":"Treat pattern as literal text (default false)"},
+				"max_results":{"type":"integer","minimum":1,"maximum":100,"description":"Max matching lines (default 40)"}
+			},
+			"required":["pattern"],
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				Pattern       string `json:"pattern"`
+				Path          string `json:"path"`
+				Glob          string `json:"glob"`
+				CaseSensitive bool   `json:"case_sensitive"`
+				Literal       bool   `json:"literal"`
+				MaxResults    int    `json:"max_results"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.Pattern) == "" {
+				return nil, errors.New("pattern is required")
+			}
+			if a.MaxResults <= 0 {
+				a.MaxResults = 40
+			}
+			if a.MaxResults > 100 {
+				a.MaxResults = 100
+			}
+			root := tc.Project.Path
+			searchPath := "."
+			if strings.TrimSpace(a.Path) != "" {
+				_, rel, err := resolveInside(root, a.Path)
+				if err != nil {
+					return nil, err
+				}
+				if rel != "" {
+					searchPath = rel
+				}
+			}
+			if bin, err := exec.LookPath("rg"); err == nil {
+				cmdArgs := []string{"--line-number", "--no-heading", "--color=never", "--max-columns=300", "--max-columns-preview", "--max-filesize=2M", "--max-count=10"}
+				if !a.CaseSensitive {
+					cmdArgs = append(cmdArgs, "-i")
+				}
+				if a.Literal {
+					cmdArgs = append(cmdArgs, "-F")
+				}
+				if strings.TrimSpace(a.Glob) != "" {
+					cmdArgs = append(cmdArgs, "-g", a.Glob)
+				}
+				cmdArgs = append(cmdArgs, "-e", a.Pattern, "--", searchPath)
+				cctx, cancel := context.WithTimeout(tc.Ctx, 20*1e9)
+				defer cancel()
+				cmd := exec.CommandContext(cctx, bin, cmdArgs...)
+				cmd.Dir = root
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout = &limitedWriter{w: &stdout, n: 1 << 20}
+				cmd.Stderr = &limitedWriter{w: &stderr, n: 8192}
+				runErr := cmd.Run()
+				if runErr != nil {
+					var ee *exec.ExitError
+					if !errors.As(runErr, &ee) {
+						return nil, fmt.Errorf("search failed: %v", runErr)
+					}
+					if ee.ExitCode() == 1 {
+						return &ToolResult{Output: jsonOut(map[string]any{"count": 0, "matches": []string{}, "note": "No matches found."})}, nil
+					}
+					if ee.ExitCode() == 2 {
+						msg := strings.TrimSpace(stderr.String())
+						return nil, fmt.Errorf("search error: %s", truncRunes(msg, 300))
+					}
+				}
+				return tb.formatSearchMatches(stdout.String(), a.MaxResults), nil
+			}
+			return tb.fallbackSearch(tc, root, searchPath, a.Pattern, a.Glob, a.CaseSensitive, a.Literal, a.MaxResults)
+		},
+	}
+}
+
+type limitedWriter struct {
+	w io.Writer
+	n int
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	if l.n <= 0 {
+		return len(p), nil
+	}
+	if len(p) > l.n {
+		p = p[:l.n]
+	}
+	n, err := l.w.Write(p)
+	l.n -= n
+	return len(p), err
+}
+
+func (tb *Toolbox) formatSearchMatches(raw string, max int) *ToolResult {
+	lines := strings.Split(strings.TrimRight(raw, "\n"), "\n")
+	total := 0
+	var kept []string
+	chars := 0
+	for _, l := range lines {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		total++
+		if len(kept) >= max {
+			continue
+		}
+		if chars+len(l) > 24000 && len(kept) > 0 {
+			continue
+		}
+		kept = append(kept, l)
+		chars += len(l) + 1
+	}
+	out := map[string]any{"count": len(kept), "total_matches": total, "lines": kept}
+	if total > len(kept) {
+		out["truncated"] = true
+		out["note"] = "Increase max_results or narrow the pattern/path/glob."
+	}
+	return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"count": len(kept)}}
+}
+
+func (tb *Toolbox) fallbackSearch(tc *ToolContext, root, searchPath, pattern, glob string, caseSensitive, literal bool, max int) (*ToolResult, error) {
+	pat := pattern
+	if literal {
+		pat = regexp.QuoteMeta(pat)
+	}
+	if !caseSensitive {
+		pat = "(?i)" + pat
+	}
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return nil, fmt.Errorf("invalid regex: %v", err)
+	}
+	var gre *regexp.Regexp
+	if strings.TrimSpace(glob) != "" {
+		gre, err = globToRegexp(glob)
+		if err != nil {
+			return nil, fmt.Errorf("invalid glob: %v", err)
+		}
+	}
+	base := filepath.Join(root, filepath.FromSlash(searchPath))
+	var lines []string
+	total := 0
+	_ = filepath.WalkDir(base, func(path string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != base && skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if gre != nil && !gre.MatchString(relSlash) && !gre.MatchString(filepath.Base(relSlash)) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || info.Size() > 2<<20 {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil || bytes.IndexByte(raw[:min(len(raw), 4096)], 0) >= 0 {
+			return nil
+		}
+		for i, line := range strings.Split(string(raw), "\n") {
+			if re.MatchString(line) {
+				total++
+				if len(lines) < max {
+					lines = append(lines, fmt.Sprintf("%s:%d:%s", relSlash, i+1, truncRunes(strings.TrimRight(line, "\r"), 300)))
+				}
+			}
+		}
+		return nil
+	})
+	out := map[string]any{"count": len(lines), "total_matches": total, "lines": lines}
+	if total > len(lines) {
+		out["truncated"] = true
+	}
+	return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"count": len(lines)}}, nil
+}
+
+// ---- Document tools ----
+
+func (tb *Toolbox) writeDocumentTool() *Tool {
+	return &Tool{
+		Name:        "write_document",
+		Description: "Create or update a Markdown deliverable for the selected project: research_paper, design_doc, plan, literature_review or memo. The document is stored in the project's Documents (visible in the GUI, exportable to the project folder). Pass document_id to replace an existing document's title/kind/content. Write complete, well-structured, citation-grounded documents; never write production code (architecture, algorithms in prose and evaluation plans are fine).",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{
+				"document_id":{"type":"string","description":"Existing document ID to update; omit to create a new document"},
+				"title":{"type":"string","description":"Document title (required for new documents)"},
+				"kind":{"type":"string","enum":["research_paper","design_doc","plan","literature_review","memo"],"description":"Document kind (default memo for new documents)"},
+				"content":{"type":"string","description":"Complete Markdown content of the document"},
+				"filename":{"type":"string","description":"Optional file name (without path) used when exporting, e.g. rag-for-code-design.md"}
+			},
+			"required":["content"],
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				DocumentID string `json:"document_id"`
+				Title      string `json:"title"`
+				Kind       string `json:"kind"`
+				Content    string `json:"content"`
+				Filename   string `json:"filename"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.Content) == "" {
+				return nil, errors.New("content is required")
+			}
+			if len(a.Content) > 400_000 {
+				return nil, errors.New("content is too large (limit 400k characters)")
+			}
+			var doc *model.Document
+			isNew := false
+			if id := strings.TrimSpace(a.DocumentID); id != "" {
+				existing, err := tb.Store.GetDocument(id)
+				if err != nil {
+					return nil, fmt.Errorf("document %q not found", id)
+				}
+				if existing.ProjectID != tc.Project.ID {
+					return nil, fmt.Errorf("document %q belongs to another project", id)
+				}
+				doc = existing
+				if strings.TrimSpace(a.Title) != "" {
+					doc.Title = strings.TrimSpace(a.Title)
+				}
+				if strings.TrimSpace(a.Kind) != "" {
+					doc.Kind = store.NormalizeDocKind(a.Kind)
+				}
+				if strings.TrimSpace(a.Filename) != "" {
+					doc.Filename = a.Filename
+				}
+				doc.Content = a.Content
+				doc.SessionID = tc.Session.ID
+			} else {
+				isNew = true
+				title := strings.TrimSpace(a.Title)
+				if title == "" {
+					return nil, errors.New("title is required when creating a new document")
+				}
+				doc = &model.Document{
+					ProjectID: tc.Project.ID,
+					SessionID: tc.Session.ID,
+					Title:     title,
+					Kind:      store.NormalizeDocKind(a.Kind),
+					Filename:  a.Filename,
+					Content:   a.Content,
+				}
+			}
+			if err := tb.Store.SaveDocument(doc); err != nil {
+				return nil, err
+			}
+			out := map[string]any{
+				"ok":          true,
+				"document_id": doc.ID,
+				"title":       doc.Title,
+				"kind":        doc.Kind,
+				"filename":    doc.Filename,
+				"bytes":       len(doc.Content),
+				"updated":     !isNew,
+				"note":        "Saved to the project's Documents tab (the user can read and export it there).",
+			}
+			meta := map[string]any{
+				"document_id": doc.ID,
+				"title":       doc.Title,
+				"kind":        doc.Kind,
+				"filename":    doc.Filename,
+				"bytes":       len(doc.Content),
+				"updated":     !isNew,
+				"session_id":  doc.SessionID,
+				"updated_at":  doc.UpdatedAt,
+			}
+			return &ToolResult{Output: jsonOut(out), Metadata: meta}, nil
+		},
+	}
+}
+
+func (tb *Toolbox) readDocumentTool() *Tool {
+	return &Tool{
+		Name:        "read_document",
+		Description: "Read a full document from the selected project's Documents (for revising or extending it with write_document + document_id).",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{"document_id":{"type":"string","description":"Document ID"}},
+			"required":["document_id"],
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				DocumentID string `json:"document_id"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			doc, err := tb.Store.GetDocument(strings.TrimSpace(a.DocumentID))
+			if err != nil {
+				return nil, fmt.Errorf("document not found: %s", a.DocumentID)
+			}
+			if doc.ProjectID != tc.Project.ID {
+				return nil, errors.New("document belongs to another project")
+			}
+			return &ToolResult{Output: jsonOut(map[string]any{
+				"document_id": doc.ID, "title": doc.Title, "kind": doc.Kind, "filename": doc.Filename,
+				"content": truncRunes(doc.Content, 120000), "bytes": len(doc.Content),
+			})}, nil
+		},
+	}
+}
+
+func (tb *Toolbox) listDocumentsTool() *Tool {
+	return &Tool{
+		Name:        "list_documents",
+		Description: "List the documents already in the selected project's Documents (id, title, kind, filename, size, updated time) so you can build on or update them instead of duplicating work.",
+		Parameters:  mustSchema(`{"type":"object","properties":{},"additionalProperties":false}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			docs, err := tb.Store.ListDocuments(tc.Project.ID)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]any, 0, len(docs))
+			for _, d := range docs {
+				out = append(out, map[string]any{
+					"document_id": d.ID, "title": d.Title, "kind": d.Kind, "filename": d.Filename,
+					"bytes": d.Bytes, "updated_at": d.UpdatedAt,
+				})
+			}
+			return &ToolResult{Output: jsonOut(map[string]any{"count": len(out), "documents": out})}, nil
+		},
+	}
+}
+
+// summarizeToolCall makes a short human-readable label for a tool invocation.
+func summarizeToolCall(name string, args any) string {
+	m, ok := args.(map[string]any)
+	if !ok {
+		return name
+	}
+	get := func(k string) string {
+		if v, ok := m[k]; ok {
+			return truncRunes(fmt.Sprint(v), 80)
+		}
+		return ""
+	}
+	switch name {
+	case "research_search":
+		return fmt.Sprintf("Search: %s", get("query"))
+	case "research_paper", "research_citations", "research_references", "research_recommend", "research_fulltext":
+		if get("query") != "" {
+			return fmt.Sprintf("%s %s (%s)", name, get("paper_id"), get("query"))
+		}
+		return fmt.Sprintf("%s %s", name, get("paper_id"))
+	case "library_save", "library_note":
+		return fmt.Sprintf("%s %s", name, get("paper_id"))
+	case "project_read":
+		return fmt.Sprintf("Read %s", get("path"))
+	case "project_search":
+		return fmt.Sprintf("Search project: %s", get("pattern"))
+	case "write_document":
+		if get("title") != "" {
+			return fmt.Sprintf("Write document: %s", get("title"))
+		}
+		return "Update document"
+	default:
+		return name
+	}
+}
