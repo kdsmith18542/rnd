@@ -18,7 +18,7 @@ func newDocumentCmd() *cobra.Command {
 		Use:     "doc",
 		Aliases: []string{"docs", "document"},
 		Short:   "Manage project deliverables (plans, design docs, papers, reviews, memos)",
-		Long:    "List, import, export and remove Markdown deliverables stored in a project's Documents.\nThe built-in analyst writes documents with its write_document tool; these commands let\nyou bring in existing Markdown files and export documents into <project>/rnd-docs/.",
+		Long:    "List, search, import, export and remove Markdown deliverables stored in a project's Documents.\nThe built-in analyst writes documents with its write_document tool; these commands let\nyou bring in existing Markdown files, search them by content and export documents into <project>/rnd-docs/.",
 	}
 
 	var listProject string
@@ -174,5 +174,60 @@ func newDocumentCmd() *cobra.Command {
 			})
 		},
 	})
+
+	// search
+	var searchProject string
+	var searchLimit int
+	var searchJSON bool
+	searchCmd := &cobra.Command{
+		Use:   "search <query...>",
+		Short: "Full-text search documents by title, kind, file name or content",
+		Long:  "Full-text search (SQLite FTS5) over a project's Markdown deliverables. Returns document metadata and a highlighted snippet around the match.\nAll terms must match first; when nothing matches all of them, results matching any term are returned ranked by relevance.",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			query := strings.Join(args, " ")
+			if searchLimit <= 0 {
+				searchLimit = 10
+			}
+			if searchLimit > 50 {
+				searchLimit = 50
+			}
+			return withRuntime(func(rt *Runtime) error {
+				pr, err := resolveProject(rt, searchProject)
+				if err != nil {
+					return err
+				}
+				docs, err := rt.Store.SearchDocuments(pr.ID, query, searchLimit)
+				if err != nil {
+					return err
+				}
+				if searchJSON {
+					return printJSON(cmd.OutOrStdout(), map[string]any{"project_id": pr.ID, "query": query, "count": len(docs), "documents": docs})
+				}
+				if len(docs) == 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "No documents match %q in %s.\n", query, pr.Name)
+					return nil
+				}
+				noun := "documents"
+				if len(docs) == 1 {
+					noun = "document"
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Matches for %q in %s (%d %s)\n\n", query, pr.Name, len(docs), noun)
+				for _, d := range docs {
+					fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s\n  id: %s · file: %s · %d bytes · updated %s\n", d.Kind, d.Title, d.ID, d.Filename, d.Bytes, d.UpdatedAt.Format("2006-01-02 15:04"))
+					if snip := strings.Join(strings.Fields(d.Snippet), " "); snip != "" {
+						fmt.Fprintf(cmd.OutOrStdout(), "  match: %s\n", snip)
+					}
+					fmt.Fprintln(cmd.OutOrStdout())
+				}
+				return nil
+			})
+		},
+	}
+	searchCmd.Flags().StringVarP(&searchProject, "project", "p", "", "Project ID or path (default: current directory)")
+	searchCmd.Flags().IntVar(&searchLimit, "limit", 10, "Maximum documents (1-50)")
+	searchCmd.Flags().BoolVar(&searchJSON, "json", false, "Output JSON")
+	cmd.AddCommand(searchCmd)
+
 	return cmd
 }

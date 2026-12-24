@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import { api, apiURL, errorMessage } from '../api';
 import type { DocumentFull, DocumentSummary, Project } from '../types';
@@ -30,6 +31,10 @@ export default function DocumentsView({ project, version, onToast }: Props) {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [filter, setFilter] = useState('');
+  const [searchDocs, setSearchDocs] = useState<DocumentSummary[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searchErr, setSearchErr] = useState('');
+  const searchSeq = useRef(0);
   const [kind, setKind] = useState('all');
   const [selectedId, setSelectedId] = useState('');
   const [doc, setDoc] = useState<DocumentFull | null>(null);
@@ -59,12 +64,61 @@ export default function DocumentsView({ project, version, onToast }: Props) {
     }
   }, [project.id]);
 
+  const runSearch = useCallback(
+    async (q: string) => {
+      const seq = ++searchSeq.current;
+      const text = q.trim();
+      if (!text) {
+        setSearchDocs([]);
+        setSearching(false);
+        setSearchErr('');
+        return;
+      }
+      setSearching(true);
+      try {
+        const res = await api<{ documents: DocumentSummary[] | null }>(
+          `/api/projects/${project.id}/documents?q=${encodeURIComponent(text)}&limit=25`,
+        );
+        if (seq !== searchSeq.current) return;
+        setSearchDocs(res.documents || []);
+        setSearchErr('');
+      } catch (e) {
+        if (seq !== searchSeq.current) return;
+        setSearchDocs([]);
+        setSearchErr(errorMessage(e));
+      } finally {
+        if (seq === searchSeq.current) setSearching(false);
+      }
+    },
+    [project.id],
+  );
+
   useEffect(() => {
     setSelectedId('');
     setDoc(null);
     setExportedPath('');
     void loadDocs();
   }, [project.id, version, loadDocs]);
+
+  // Full-text search over document content (SQLite FTS5), debounced while typing.
+  useEffect(() => {
+    const q = filter.trim();
+    if (!q) {
+      searchSeq.current++;
+      setSearchDocs([]);
+      setSearching(false);
+      setSearchErr('');
+      return;
+    }
+    setSearching(true);
+    const timer = window.setTimeout(() => void runSearch(q), 150);
+    return () => window.clearTimeout(timer);
+  }, [filter, runSearch, version]);
+
+  const refreshAll = useCallback(() => {
+    void loadDocs();
+    if (filter.trim()) void runSearch(filter);
+  }, [filter, loadDocs, runSearch]);
 
   useEffect(() => {
     selectedRef.current = selectedId;
@@ -130,26 +184,26 @@ export default function DocumentsView({ project, version, onToast }: Props) {
         setSelectedId((cur) => (cur === d.id ? next[0]?.id || '' : cur));
         return next;
       });
+      setSearchDocs((prev) => prev.filter((x) => x.id !== d.id));
       onToast('Document deleted', 'info');
     } catch (e) {
       onToast(errorMessage(e), 'error');
     }
   }
 
-  const filtered = useMemo(() => {
-    const f = filter.trim().toLowerCase();
-    return docs.filter((d) => {
-      if (kind !== 'all' && d.kind !== kind) return false;
-      if (!f) return true;
-      return `${d.title} ${d.filename} ${KIND_LABEL[d.kind] || d.kind}`.toLowerCase().includes(f);
-    });
-  }, [docs, filter, kind]);
+  const filterText = filter.trim();
+  const searchingActive = filterText !== '';
+  const listBase = searchingActive ? searchDocs : docs;
+  const filtered = useMemo(
+    () => listBase.filter((d) => kind === 'all' || d.kind === kind),
+    [listBase, kind],
+  );
 
   const kindCounts = useMemo(() => {
-    const m: Record<string, number> = { all: docs.length };
-    for (const d of docs) m[d.kind] = (m[d.kind] || 0) + 1;
+    const m: Record<string, number> = { all: listBase.length };
+    for (const d of listBase) m[d.kind] = (m[d.kind] || 0) + 1;
     return m;
-  }, [docs]);
+  }, [listBase]);
 
   return (
     <div className="docs-view">
@@ -158,14 +212,25 @@ export default function DocumentsView({ project, version, onToast }: Props) {
           <div className="docs-list-title">
             <FileText size={15} /> Deliverables {docs.length > 0 ? <span className="count-badge">{docs.length}</span> : null}
           </div>
-          <button className="icon-btn" title="Refresh" onClick={() => void loadDocs()} disabled={loading}>
-            {loading ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
+          <button className="icon-btn" title="Refresh" onClick={refreshAll} disabled={loading || searching}>
+            {loading || searching ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
           </button>
         </div>
         <div className="docs-filter">
           <div className="search-input-wrap">
             <Search size={14} className="search-icon" />
-            <input className="input input-sm search-input" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter documents…" />
+            <input
+              className="input input-sm search-input"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Search titles, files and content…"
+              aria-label="Search document titles and content"
+            />
+            {filter ? (
+              <button type="button" className="icon-btn search-clear" title="Clear search" onClick={() => setFilter('')}>
+                <X size={13} />
+              </button>
+            ) : null}
           </div>
           <div className="kind-chips">
             {KINDS.filter((k) => k === 'all' || kindCounts[k]).map((k) => (
@@ -183,30 +248,48 @@ export default function DocumentsView({ project, version, onToast }: Props) {
             <div className="list-state"><Loader2 size={18} className="spin" /><div>Loading documents…</div></div>
           ) : docs.length === 0 ? (
             <div className="list-state small muted">No documents yet.</div>
+          ) : searchErr ? (
+            <div className="notice notice-error"><AlertTriangle size={15} /> <div>{searchErr}</div></div>
+          ) : filtered.length === 0 && searchingActive && searching ? (
+            <div className="list-state"><Loader2 size={18} className="spin" /><div>Searching document contents…</div></div>
           ) : filtered.length === 0 ? (
-            <div className="list-state small muted">No documents match the filter.</div>
+            <div className="list-state small muted">
+              {searchingActive ? <>No documents match “{filterText}”.</> : 'No documents match the filter.'}
+            </div>
           ) : (
-            filtered.map((d) => (
-              <div
-                key={d.id}
-                className={`doc-row ${d.id === selectedId ? 'active' : ''}`}
-                role="button"
-                tabIndex={0}
-                onClick={() => setSelectedId(d.id)}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedId(d.id); } }}
-              >
-                <div className="doc-row-top">
-                  <span className={`kind-badge kind-${d.kind}`}>{KIND_LABEL[d.kind] || d.kind}</span>
-                  <span className="faint small">{timeAgo(d.updated_at)}</span>
+            <>
+              {searchingActive ? (
+                <div className="result-summary">
+                  <span>
+                    {searching
+                      ? `Searching “${filterText}”…`
+                      : `${filtered.length} match${filtered.length === 1 ? '' : 'es'} for “${filterText}”`}
+                  </span>
                 </div>
-                <div className="doc-row-title">{d.title}</div>
-                <div className="doc-row-meta">
-                  <span className="mono">{d.filename}</span>
-                  <span>·</span>
-                  <span>{fmtBytes(d.bytes)}</span>
+              ) : null}
+              {filtered.map((d) => (
+                <div
+                  key={d.id}
+                  className={`doc-row ${d.id === selectedId ? 'active' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelectedId(d.id)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedId(d.id); } }}
+                >
+                  <div className="doc-row-top">
+                    <span className={`kind-badge kind-${d.kind}`}>{KIND_LABEL[d.kind] || d.kind}</span>
+                    <span className="faint small">{timeAgo(d.updated_at)}</span>
+                  </div>
+                  <div className="doc-row-title">{d.title}</div>
+                  <div className="doc-row-meta">
+                    <span className="mono">{d.filename}</span>
+                    <span>·</span>
+                    <span>{fmtBytes(d.bytes)}</span>
+                  </div>
+                  {searchingActive && d.snippet ? <div className="doc-row-snippet">{d.snippet}</div> : null}
                 </div>
-              </div>
-            ))
+              ))}
+            </>
           )}
         </div>
       </aside>

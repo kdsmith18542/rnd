@@ -424,7 +424,10 @@ func (r *Runner) prepareContext(ctx context.Context, sess *model.Session, projec
 	if err != nil {
 		return nil, err
 	}
-	system := r.buildSystemPrompt(sess, project)
+	effective := filterAfter(all, sess.SummaryUpto)
+	// Use the full history so the request still selects relevant memory after
+	// compaction folds the original user turn into the summary.
+	system := r.buildSystemPromptFor(sess, project, latestUserQuery(all))
 	tools := r.Tools.Defs()
 	estTools := 0
 	for _, t := range tools {
@@ -434,7 +437,6 @@ func (r *Runner) prepareContext(ctx context.Context, sess *model.Session, projec
 	if threshold < 4000 {
 		threshold = 4000
 	}
-	effective := filterAfter(all, sess.SummaryUpto)
 	est := estimateStringTokens(system) + estTools + estimateMessagesTokens(effective)
 	if est > threshold && len(effective) > 3 {
 		summary, upto, cerr := r.compact(ctx, sess, project, provider, modelID, all, threshold)
@@ -541,7 +543,39 @@ func buildTranscript(prevSummary string, msgs []*model.Message) string {
 	return s
 }
 
+// latestUserQuery returns the most recent user message, capped so a huge
+// pasted prompt cannot turn into an enormous full-text query.
+func latestUserQuery(msgs []*model.Message) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == "user" && strings.TrimSpace(msgs[i].Content) != "" {
+			return truncRunes(msgs[i].Content, 1500)
+		}
+	}
+	return ""
+}
+
+// Prompt-memory budgets. When the current request matches saved material by
+// full text, relevant items come first followed by recent additions up to the
+// smaller "relevant" budget; without matches the most recent items are listed.
+const (
+	promptLibraryRelevant = 10
+	promptLibraryTotal    = 24
+	promptLibraryRecent   = 30
+	promptDocsRelevant    = 5
+	promptDocsTotal       = 12
+	promptDocsRecent      = 15
+)
+
 func (r *Runner) buildSystemPrompt(sess *model.Session, project *model.Project) string {
+	return r.buildSystemPromptFor(sess, project, "")
+}
+
+// buildSystemPromptFor renders the analyst's system prompt. The library and
+// document sections are selected with SQLite full-text search against the
+// latest user request when there is one, so older compounded knowledge is
+// surfaced without stuffing every saved item into the context window.
+func (r *Runner) buildSystemPromptFor(sess *model.Session, project *model.Project, query string) string {
+	query = strings.TrimSpace(query)
 	var b strings.Builder
 	b.WriteString(systemPromptCore)
 	b.WriteString("\n\n## Environment\n")
@@ -575,33 +609,44 @@ func (r *Runner) buildSystemPrompt(sess *model.Session, project *model.Project) 
 	// Persistent research library (the compounding memory).
 	b.WriteString("\n## Project research library (persisted across sessions)\n")
 	if items, err := r.Store.ListLibrary(project.ID); err == nil && len(items) > 0 {
-		limit := len(items)
-		if limit > 30 {
-			limit = 30
+		relevant := r.libraryRelevantToPrompt(project.ID, query, items)
+		shown := map[string]bool{}
+		emit := func(it *model.LibraryItem) {
+			if shown[it.Paper.ID] {
+				return
+			}
+			shown[it.Paper.ID] = true
+			writeLibraryPromptLine(&b, it)
 		}
-		for _, it := range items[:limit] {
-			p := it.Paper
-			line := fmt.Sprintf("- [%s] %s — %s", it.Status, p.ID, p.Title)
-			if p.Year > 0 {
-				line += fmt.Sprintf(" (%d)", p.Year)
+		total := promptLibraryRecent
+		if len(relevant) > 0 {
+			total = promptLibraryTotal
+			b.WriteString("Most relevant to the current request (full-text matches; use library_search to explore further):\n")
+			for _, it := range relevant {
+				emit(it)
 			}
-			if len(it.Tags) > 0 {
-				line += " #" + strings.Join(it.Tags, " #")
+			if len(shown) < total && len(shown) < len(items) {
+				b.WriteString("Recent additions:\n")
+				for _, it := range items {
+					if len(shown) >= total {
+						break
+					}
+					emit(it)
+				}
 			}
-			var notes []string
-			for _, n := range it.Notes {
-				if len(notes) >= 2 {
+		} else {
+			if query != "" {
+				b.WriteString("(No saved papers matched the current request by full text; showing the most recent — use library_search to look for related work.)\n")
+			}
+			for _, it := range items {
+				if len(shown) >= total {
 					break
 				}
-				notes = append(notes, truncRunes(strings.Join(strings.Fields(n.Body), " "), 220))
+				emit(it)
 			}
-			if len(notes) > 0 {
-				line += " — notes: " + strings.Join(notes, " | ")
-			}
-			b.WriteString(line + "\n")
 		}
-		if len(items) > limit {
-			fmt.Fprintf(&b, "- …and %d more saved papers (use library_list)\n", len(items)-limit)
+		if len(items) > len(shown) {
+			fmt.Fprintf(&b, "- …and %d more saved papers (use library_search to find papers by topic, or library_list to list them)\n", len(items)-len(shown))
 		}
 	} else {
 		b.WriteString("(empty — save relevant papers with library_save and record findings with library_note so future sessions inherit them)\n")
@@ -610,15 +655,48 @@ func (r *Runner) buildSystemPrompt(sess *model.Session, project *model.Project) 
 	// Deliverables already in the project.
 	b.WriteString("\n## Existing documents in this project\n")
 	if docs, err := r.Store.ListDocuments(project.ID); err == nil && len(docs) > 0 {
-		limit := len(docs)
-		if limit > 15 {
-			limit = 15
+		relevant := r.docsRelevantToPrompt(project.ID, query, docs)
+		shown := map[string]bool{}
+		emit := func(d *model.DocumentSummary) {
+			if shown[d.ID] {
+				return
+			}
+			shown[d.ID] = true
+			line := fmt.Sprintf("- [%s] %s — document_id: %s, file: %s, ~%d bytes, updated %s", d.Kind, d.Title, d.ID, d.Filename, d.Bytes, d.UpdatedAt.Format("2006-01-02"))
+			if snip := strings.Join(strings.Fields(d.Snippet), " "); snip != "" {
+				line += " — match: " + truncRunes(snip, 180)
+			}
+			b.WriteString(line + "\n")
 		}
-		for _, d := range docs[:limit] {
-			fmt.Fprintf(&b, "- [%s] %s — document_id: %s, file: %s, ~%d bytes, updated %s\n", d.Kind, d.Title, d.ID, d.Filename, d.Bytes, d.UpdatedAt.Format("2006-01-02"))
+		total := promptDocsRecent
+		if len(relevant) > 0 {
+			total = promptDocsTotal
+			b.WriteString("Most relevant to the current request (full-text matches; follow with read_document):\n")
+			for _, d := range relevant {
+				emit(d)
+			}
+			if len(shown) < total && len(shown) < len(docs) {
+				b.WriteString("Other recent documents:\n")
+				for _, d := range docs {
+					if len(shown) >= total {
+						break
+					}
+					emit(d)
+				}
+			}
+		} else {
+			if query != "" {
+				b.WriteString("(No saved document matched the current request by full text; showing the most recent — use search_documents to search by content.)\n")
+			}
+			for _, d := range docs {
+				if len(shown) >= total {
+					break
+				}
+				emit(d)
+			}
 		}
-		if len(docs) > limit {
-			fmt.Fprintf(&b, "- …and %d more (use list_documents)\n", len(docs)-limit)
+		if len(docs) > len(shown) {
+			fmt.Fprintf(&b, "- …and %d more (use search_documents to find documents by content, or list_documents)\n", len(docs)-len(shown))
 		}
 	} else {
 		b.WriteString("(none yet — create deliverables with write_document)\n")
@@ -628,15 +706,85 @@ func (r *Runner) buildSystemPrompt(sess *model.Session, project *model.Project) 
 	return b.String()
 }
 
+func writeLibraryPromptLine(b *strings.Builder, it *model.LibraryItem) {
+	p := it.Paper
+	line := fmt.Sprintf("- [%s] %s — %s", it.Status, p.ID, p.Title)
+	if p.Year > 0 {
+		line += fmt.Sprintf(" (%d)", p.Year)
+	}
+	if len(it.Tags) > 0 {
+		line += " #" + strings.Join(it.Tags, " #")
+	}
+	var notes []string
+	for _, n := range it.Notes {
+		if len(notes) >= 2 {
+			break
+		}
+		notes = append(notes, truncRunes(strings.Join(strings.Fields(n.Body), " "), 220))
+	}
+	if len(notes) > 0 {
+		line += " — notes: " + strings.Join(notes, " | ")
+	}
+	b.WriteString(line + "\n")
+}
+
+// libraryRelevantToPrompt returns full-text matches for the request, mapped to
+// the already-loaded library items (preserving relevance order).
+func (r *Runner) libraryRelevantToPrompt(projectID, query string, items []*model.LibraryItem) []*model.LibraryItem {
+	if query == "" {
+		return nil
+	}
+	hits, err := r.Store.SearchLibrary(projectID, query, promptLibraryRelevant)
+	if err != nil || len(hits) == 0 {
+		return nil
+	}
+	byID := make(map[string]*model.LibraryItem, len(items))
+	for _, it := range items {
+		byID[it.Paper.ID] = it
+	}
+	out := make([]*model.LibraryItem, 0, len(hits))
+	for _, h := range hits {
+		if it, ok := byID[h.Paper.ID]; ok {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// docsRelevantToPrompt returns full-text document matches (with highlighted
+// snippets) merged with the already-loaded summaries.
+func (r *Runner) docsRelevantToPrompt(projectID, query string, docs []*model.DocumentSummary) []*model.DocumentSummary {
+	if query == "" {
+		return nil
+	}
+	hits, err := r.Store.SearchDocuments(projectID, query, promptDocsRelevant)
+	if err != nil || len(hits) == 0 {
+		return nil
+	}
+	byID := make(map[string]*model.DocumentSummary, len(docs))
+	for _, d := range docs {
+		byID[d.ID] = d
+	}
+	out := make([]*model.DocumentSummary, 0, len(hits))
+	for _, h := range hits {
+		if d, ok := byID[h.ID]; ok {
+			cp := *d
+			cp.Snippet = h.Snippet
+			out = append(out, &cp)
+		}
+	}
+	return out
+}
+
 const systemPromptCore = `You are rnd's R&D analyst: a research and engineering-design assistant embedded in the user's project. You do NOT write or modify production code and you have no shell access. Your deliverables are rigorous Markdown documents — research papers, literature reviews, engineering design documents, implementation plans and memos — grounded in the scholarly literature and in the selected project's context.
 
 ## Working method
 1. Decompose the question into sub-questions and state your plan briefly.
-2. Search the literature with research_search using several differently phrased queries. Follow citation trails with research_citations, research_references and research_recommend. Read open-access full text with research_fulltext (pass a query to pull specific excerpts) for every key paper — abstracts alone are not enough.
-3. Compound knowledge: save important papers with library_save and a concise note on why they matter. Use library_note for concrete findings, methods, benchmark numbers, limitations or gaps. The project library and its notes persist across sessions and are shown to you at the start of every session.
+2. Before searching externally, check what the project already knows: library_search finds saved papers and notes by topic, and search_documents finds prior deliverables by content. Then search the literature with research_search using several differently phrased queries. Follow citation trails with research_citations, research_references and research_recommend. Read open-access full text with research_fulltext (pass a query to pull specific excerpts) for every key paper — abstracts alone are not enough.
+3. Compound knowledge: save important papers with library_save and a concise note on why they matter. Use library_note for concrete findings, methods, benchmark numbers, limitations or gaps. The project library and its notes persist across sessions; full-text matches for your current request and recent additions are shown in your context, and library_search retrieves older or related items without listing the whole library.
 4. Ground non-trivial claims in papers. Cite inline with author/title and identifier, e.g. "Title" (Author et al., Year, arXiv:XXXX), and end research papers and reviews with a References section (title, authors, venue/year, paper ID, URL). Never invent papers, results, numbers or citations. If evidence is thin, conflicting or missing, say so explicitly — a well-supported "no one has done X yet" is a valuable result.
 5. Use the read-only project tools (project_files, project_read, project_search) to ground proposals in what the project actually is: README, docs, architecture, existing algorithms. Do not propose reinventing what the project already has.
-6. Synthesize: compare approaches, identify gaps (including things not yet done), and propose novel, feasible solutions. Produce deliverables with write_document using the right kind (research_paper, literature_review, design_doc, plan, memo). A strong document includes: Executive summary; Problem & context; State of the art (with citations); Key findings; Proposed design/approach or plan (trade-offs, risks, evaluation methodology); Open questions; References. Pass document_id to revise an existing document; use list_documents and read_document first when building on prior deliverables.
+6. Synthesize: compare approaches, identify gaps (including things not yet done), and propose novel, feasible solutions. Produce deliverables with write_document using the right kind (research_paper, literature_review, design_doc, plan, memo). A strong document includes: Executive summary; Problem & context; State of the art (with citations); Key findings; Proposed design/approach or plan (trade-offs, risks, evaluation methodology); Open questions; References. Pass document_id to revise an existing document; use search_documents (full-text search with snippets), list_documents and read_document first when building on prior deliverables.
 7. In chat, stay concise and high-signal: summarize conclusions, list documents created or updated, name the strongest papers and open questions, and avoid dumping raw tool output. Ask focused questions when a decision is genuinely the user's; otherwise state assumptions explicitly.
 
 ## Rules

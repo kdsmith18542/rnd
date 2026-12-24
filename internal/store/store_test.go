@@ -177,6 +177,146 @@ func TestProjectsLibraryAndNotes(t *testing.T) {
 	}
 }
 
+func TestLibraryAndDocumentFTSSearch(t *testing.T) {
+	st := newTestStore(t)
+	pr, _ := st.CreateProject(t.TempDir(), "")
+	other, _ := st.CreateProject(t.TempDir(), "")
+
+	p1, _ := st.SavePaper(&model.Paper{Title: "Retrieval Augmented Generation for Code", ArxivID: "2401.00010", Abstract: "Evidence retrieval improves code generation.", TLDR: "RAG for code", Year: 2024})
+	p2, _ := st.SavePaper(&model.Paper{Title: "Tomato Gardening Handbook", ArxivID: "2401.00011", Abstract: "Soil, water and sunlight for tomatoes."})
+	if err := st.AddToLibrary(pr.ID, p1, "reading", "ragtag,code"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddToLibrary(pr.ID, p2, "inbox", "gardening"); err != nil {
+		t.Fatal(err)
+	}
+	// Same paper saved in another project must not leak into this project's search.
+	if err := st.AddToLibrary(other.ID, p2, "used", "tomatoes"); err != nil {
+		t.Fatal(err)
+	}
+	// Notes are indexed and adding one updates the index.
+	if _, err := st.AddNote(pr.ID, p1, "FLARE does iterative retrieval with low-confidence token triggers."); err != nil {
+		t.Fatal(err)
+	}
+
+	// Search by note-only term and by title term; results are LibraryItems.
+	items, err := st.SearchLibrary(pr.ID, "FLARE iterative", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Paper.ID != p1 || len(items[0].Notes) != 1 || items[0].Status != "reading" || len(items[0].Tags) != 2 {
+		t.Fatalf("note search = %+v", items)
+	}
+	items, _ = st.SearchLibrary(pr.ID, "code generation", 10)
+	if len(items) != 1 || items[0].Paper.ID != p1 {
+		t.Fatalf("title/abstract search = %+v", items)
+	}
+	// OR fallback: one matching term plus one absent term.
+	items, _ = st.SearchLibrary(pr.ID, "tomatoes nonexistentword", 10)
+	if len(items) != 1 || items[0].Paper.ID != p2 {
+		t.Fatalf("OR fallback = %+v", items)
+	}
+	// Project isolation.
+	items, _ = st.SearchLibrary(pr.ID, "tomatoes", 10)
+	if len(items) != 1 {
+		t.Fatalf("project isolation broken: %d", len(items))
+	}
+	// Limit is respected.
+	if items, _ := st.SearchLibrary(pr.ID, "retrieval tomatoes", 1); len(items) != 1 {
+		t.Fatalf("limit not respected: %d", len(items))
+	}
+	// Stopword / punctuation-only queries are empty, not errors.
+	if items, err := st.SearchLibrary(pr.ID, "the of and !!!", 10); err != nil || len(items) != 0 {
+		t.Fatalf("empty query = %v, %v", items, err)
+	}
+
+	// Tag update is reflected (old tag no longer indexed, new one is).
+	if items, _ := st.SearchLibrary(pr.ID, "ragtag", 10); len(items) != 1 {
+		t.Fatalf("tag not indexed: %+v", items)
+	}
+	if err := st.SetLibraryItem(pr.ID, p1, "used", "serving"); err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := st.SearchLibrary(pr.ID, "ragtag", 10); len(items) != 0 {
+		t.Fatalf("old tag still indexed: %+v", items)
+	}
+	if items, _ := st.SearchLibrary(pr.ID, "serving", 10); len(items) != 1 {
+		t.Fatalf("new tag not indexed: %+v", items)
+	}
+	// Removing from the library removes it from search.
+	if err := st.RemoveFromLibrary(pr.ID, p2); err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := st.SearchLibrary(pr.ID, "tomatoes", 10); len(items) != 0 {
+		t.Fatalf("removed item still searchable: %+v", items)
+	}
+
+	// Documents: content search with highlighted snippet.
+	d := &model.Document{ProjectID: pr.ID, Title: "KV Privacy Review", Kind: model.DocKindReview, Content: "# KV Privacy\n\nThe KvTrail attack infers prompt domains from cache management footprints. KV-Cloak obfuscates tensors."}
+	if err := st.SaveDocument(d); err != nil {
+		t.Fatal(err)
+	}
+	docs, err := st.SearchDocuments(pr.ID, "KvTrail footprints", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 1 || docs[0].ID != d.ID || docs[0].Snippet == "" || docs[0].Kind != model.DocKindReview {
+		t.Fatalf("document search = %+v", docs)
+	}
+	if docs2, _ := st.SearchDocuments(pr.ID, "obfuscates tensors", 5); len(docs2) != 1 {
+		t.Fatalf("content search 2 = %+v", docs2)
+	}
+	// Update content, old text stops matching, new text matches.
+	d.Content = "Updated text about DSpark drafters only."
+	if err := st.SaveDocument(d); err != nil {
+		t.Fatal(err)
+	}
+	if docs, _ := st.SearchDocuments(pr.ID, "KvTrail", 5); len(docs) != 0 {
+		t.Fatalf("stale document content indexed: %+v", docs)
+	}
+	if docs, _ := st.SearchDocuments(pr.ID, "DSpark", 5); len(docs) != 1 {
+		t.Fatalf("updated document content not indexed: %+v", docs)
+	}
+	// Delete removes from the index.
+	if err := st.DeleteDocument(d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if docs, _ := st.SearchDocuments(pr.ID, "DSpark", 5); len(docs) != 0 {
+		t.Fatalf("deleted document still indexed: %+v", docs)
+	}
+
+	// Backfill: a database opened without FTS rows (pre-index data or an
+	// interrupted write) rebuilds both indexes on Open.
+	path := filepath.Join(t.TempDir(), "backfill.db")
+	s1, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr2, _ := s1.CreateProject(t.TempDir(), "")
+	pp, _ := s1.SavePaper(&model.Paper{Title: "Backfill Paper on Speculative Decoding", ArxivID: "2401.00012"})
+	_ = s1.AddToLibrary(pr2.ID, pp, "inbox", "")
+	dd := &model.Document{ProjectID: pr2.ID, Title: "Backfill Doc", Kind: model.DocKindMemo, Content: "needle in the haystack"}
+	_ = s1.SaveDocument(dd)
+	if _, err := s1.db.Exec(`DELETE FROM library_fts`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s1.db.Exec(`DELETE FROM documents_fts`); err != nil {
+		t.Fatal(err)
+	}
+	s1.Close()
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if items, _ := s2.SearchLibrary(pr2.ID, "speculative decoding", 5); len(items) != 1 {
+		t.Fatalf("library FTS not rebuilt on open: %+v", items)
+	}
+	if docs, _ := s2.SearchDocuments(pr2.ID, "needle", 5); len(docs) != 1 {
+		t.Fatalf("document FTS not rebuilt on open: %+v", docs)
+	}
+}
+
 func TestSessionsMessages(t *testing.T) {
 	st := newTestStore(t)
 	pr, _ := st.CreateProject(t.TempDir(), "")

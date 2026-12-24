@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	_ "modernc.org/sqlite"
 
@@ -106,6 +107,25 @@ CREATE TABLE IF NOT EXISTS documents (
 	updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project_id, updated_at);
+CREATE VIRTUAL TABLE IF NOT EXISTS library_fts USING fts5(
+	paper_id UNINDEXED,
+	project_id UNINDEXED,
+	title,
+	abstract,
+	tldr,
+	notes,
+	tags,
+	tokenize='unicode61 remove_diacritics 2'
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
+	document_id UNINDEXED,
+	project_id UNINDEXED,
+	title,
+	kind,
+	filename,
+	content,
+	tokenize='unicode61 remove_diacritics 2'
+);
 `
 
 func Open(path string) (*Store, error) {
@@ -131,7 +151,9 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	st := &Store{db: db}
+	st.syncFTSIndexes()
+	return st, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -287,6 +309,21 @@ func (s *Store) SavePaper(p *model.Paper) (string, error) {
 			ON CONFLICT(alias) DO UPDATE SET paper_id=excluded.paper_id`, a, target); err != nil {
 			return "", err
 		}
+	}
+	// Refresh search index rows for any library entries holding this paper:
+	// merged records may add an abstract, TLDR or title used by FTS.
+	var libProjects []string
+	if rows, qerr := s.db.Query(`SELECT project_id FROM project_papers WHERE paper_id=?`, target); qerr == nil {
+		for rows.Next() {
+			var pid string
+			if rows.Scan(&pid) == nil {
+				libProjects = append(libProjects, pid)
+			}
+		}
+		rows.Close()
+	}
+	for _, pid := range libProjects {
+		_ = s.reindexLibraryItem(pid, target)
 	}
 	*p = *merged
 	p.ID = target
@@ -467,7 +504,9 @@ func (s *Store) DeleteProject(id string) error {
 	for _, q := range []string{
 		`DELETE FROM messages WHERE session_id IN (SELECT id FROM sessions WHERE project_id=?)`,
 		`DELETE FROM sessions WHERE project_id=?`,
+		`DELETE FROM documents_fts WHERE project_id=?`,
 		`DELETE FROM documents WHERE project_id=?`,
+		`DELETE FROM library_fts WHERE project_id=?`,
 		`DELETE FROM notes WHERE project_id=?`,
 		`DELETE FROM project_papers WHERE project_id=?`,
 		`DELETE FROM projects WHERE id=?`,
@@ -516,7 +555,6 @@ func (s *Store) AddToLibrary(projectID, paperID, status, tags string) error {
 		}
 		_, err = s.db.Exec(`INSERT INTO project_papers(project_id, paper_id, status, tags, added_at) VALUES(?,?,?,?,?)`,
 			projectID, paperID, status, tags, now)
-		return err
 	case err != nil:
 		return err
 	default:
@@ -527,8 +565,12 @@ func (s *Store) AddToLibrary(projectID, paperID, status, tags string) error {
 			tags = existingTags
 		}
 		_, err = s.db.Exec(`UPDATE project_papers SET status=?, tags=? WHERE project_id=? AND paper_id=?`, status, tags, projectID, paperID)
+	}
+	if err != nil {
 		return err
 	}
+	_ = s.reindexLibraryItem(projectID, paperID)
+	return nil
 }
 
 func (s *Store) UpdateLibraryItem(projectID, paperID, status, tags string) error {
@@ -552,6 +594,9 @@ func (s *Store) UpdateLibraryItem(projectID, paperID, status, tags string) error
 		tags = joinTags(splitTags(tags))
 	}
 	_, err = s.db.Exec(`UPDATE project_papers SET status=?, tags=? WHERE project_id=? AND paper_id=?`, status, tags, projectID, paperID)
+	if err == nil {
+		_ = s.reindexLibraryItem(projectID, paperID)
+	}
 	return err
 }
 
@@ -568,6 +613,7 @@ func (s *Store) SetLibraryItem(projectID, paperID, status, tags string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	_ = s.reindexLibraryItem(projectID, paperID)
 	return nil
 }
 
@@ -575,7 +621,10 @@ func (s *Store) RemoveFromLibrary(projectID, paperID string) error {
 	if _, err := s.db.Exec(`DELETE FROM project_papers WHERE project_id=? AND paper_id=?`, projectID, paperID); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM notes WHERE project_id=? AND paper_id=?`, projectID, paperID)
+	if _, err := s.db.Exec(`DELETE FROM notes WHERE project_id=? AND paper_id=?`, projectID, paperID); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM library_fts WHERE project_id=? AND paper_id=?`, projectID, paperID)
 	return err
 }
 
@@ -647,6 +696,7 @@ func (s *Store) AddNote(projectID, paperID, body string) (*model.Note, error) {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
+	_ = s.reindexLibraryItem(projectID, paperID)
 	return &model.Note{ID: id, ProjectID: projectID, PaperID: paperID, Body: body, CreatedAt: now}, nil
 }
 
@@ -910,6 +960,9 @@ func (s *Store) SaveDocument(doc *model.Document) error {
 		_, err := s.db.Exec(`INSERT INTO documents(id, project_id, session_id, title, kind, filename, content, created_at, updated_at)
 			VALUES(?,?,?,?,?,?,?,?,?)`,
 			doc.ID, doc.ProjectID, doc.SessionID, doc.Title, doc.Kind, doc.Filename, doc.Content, ms(doc.CreatedAt), ms(doc.UpdatedAt))
+		if err == nil {
+			_ = s.reindexDocument(doc.ID)
+		}
 		return err
 	}
 	existing, err := s.GetDocument(doc.ID)
@@ -931,6 +984,9 @@ func (s *Store) SaveDocument(doc *model.Document) error {
 	}
 	_, err = s.db.Exec(`UPDATE documents SET title=?, kind=?, filename=?, content=?, session_id=?, updated_at=? WHERE id=?`,
 		doc.Title, doc.Kind, doc.Filename, doc.Content, doc.SessionID, ms(doc.UpdatedAt), doc.ID)
+	if err == nil {
+		_ = s.reindexDocument(doc.ID)
+	}
 	return err
 }
 
@@ -976,6 +1032,281 @@ func (s *Store) ListDocuments(projectID string) ([]*model.DocumentSummary, error
 }
 
 func (s *Store) DeleteDocument(id string) error {
-	_, err := s.db.Exec(`DELETE FROM documents WHERE id=?`, id)
+	if _, err := s.db.Exec(`DELETE FROM documents WHERE id=?`, id); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM documents_fts WHERE document_id=?`, id)
 	return err
+}
+
+// ---- Full-text search (SQLite FTS5) ----
+
+var ftsStopwords = map[string]bool{
+	"a": true, "an": true, "the": true, "of": true, "for": true, "and": true, "or": true,
+	"to": true, "in": true, "on": true, "with": true, "via": true, "using": true, "based": true,
+	"toward": true, "towards": true, "from": true, "by": true, "is": true, "are": true, "be": true,
+	"as": true, "at": true, "into": true, "over": true, "under": true, "about": true, "how": true,
+	"what": true, "why": true, "when": true, "where": true, "which": true, "who": true, "whom": true,
+	"whose": true, "that": true, "this": true, "these": true, "those": true, "it": true, "its": true,
+	"we": true, "you": true, "your": true, "our": true, "they": true, "their": true, "them": true,
+	"there": true, "here": true, "than": true, "then": true, "so": true, "if": true, "but": true,
+	"not": true, "no": true, "do": true, "does": true, "did": true, "done": true, "have": true,
+	"has": true, "had": true, "been": true, "being": true, "was": true, "were": true, "will": true,
+	"would": true, "could": true, "should": true, "can": true, "may": true, "might": true, "must": true,
+	"also": true, "more": true, "most": true, "some": true, "any": true, "all": true, "each": true,
+	"please": true, "need": true, "needs": true, "want": true, "make": true, "made": true, "use": true,
+	"used": true, "help": true, "find": true, "show": true, "give": true, "tell": true, "write": true,
+	"draft": true, "create": true, "look": true, "know": true, "think": true, "explain": true,
+	"summarize": true, "summary": true, "compare": true, "list": true, "within": true,
+	"without": true, "between": true, "among": true, "across": true, "during": true, "before": true,
+	"after": true, "above": true, "below": true, "again": true, "further": true, "once": true,
+}
+
+// ftsTokens lowercases a query into indexable tokens, dropping stopwords.
+func ftsTokens(q string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, f := range strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r >= 0x80 && unicode.IsLetter(r))
+	}) {
+		if len(f) < 2 || ftsStopwords[f] || seen[f] {
+			continue
+		}
+		seen[f] = true
+		out = append(out, f)
+	}
+	return out
+}
+
+// ftsExpr builds a safe FTS5 MATCH expression from tokens (tokens contain only
+// letters and digits, so quoting prevents syntax errors). Terms of three or
+// more characters use prefix matching; shorter ones are matched exactly.
+func ftsExpr(tokens []string, op string) string {
+	parts := make([]string, len(tokens))
+	for i, t := range tokens {
+		if len([]rune(t)) >= 3 {
+			parts[i] = `"` + t + `"*`
+		} else {
+			parts[i] = `"` + t + `"`
+		}
+	}
+	return strings.Join(parts, " "+op+" ")
+}
+
+// reindexLibraryItem refreshes one row of the library FTS index. It is a no-op
+// (deleting the row) when the paper is not in the project's library.
+func (s *Store) reindexLibraryItem(projectID, paperID string) error {
+	var raw, tags string
+	err := s.db.QueryRow(`SELECT p.data, pp.tags FROM project_papers pp JOIN papers p ON p.id = pp.paper_id
+		WHERE pp.project_id=? AND pp.paper_id=?`, projectID, paperID).Scan(&raw, &tags)
+	if errors.Is(err, sql.ErrNoRows) {
+		_, derr := s.db.Exec(`DELETE FROM library_fts WHERE project_id=? AND paper_id=?`, projectID, paperID)
+		return derr
+	}
+	if err != nil {
+		return err
+	}
+	var p model.Paper
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		return nil
+	}
+	notes, _ := s.ListNotes(projectID, paperID)
+	var nb strings.Builder
+	for _, n := range notes {
+		nb.WriteString(n.Body)
+		nb.WriteString("\n")
+	}
+	if _, err := s.db.Exec(`DELETE FROM library_fts WHERE project_id=? AND paper_id=?`, projectID, paperID); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO library_fts(paper_id, project_id, title, abstract, tldr, notes, tags) VALUES(?,?,?,?,?,?,?)`,
+		paperID, projectID, p.Title, p.Abstract, p.TLDR, nb.String(), strings.ReplaceAll(tags, ",", " "))
+	return err
+}
+
+func (s *Store) reindexDocument(docID string) error {
+	var projectID, title, kind, filename, content string
+	err := s.db.QueryRow(`SELECT project_id, title, kind, filename, content FROM documents WHERE id=?`, docID).Scan(&projectID, &title, &kind, &filename, &content)
+	if errors.Is(err, sql.ErrNoRows) {
+		_, derr := s.db.Exec(`DELETE FROM documents_fts WHERE document_id=?`, docID)
+		return derr
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM documents_fts WHERE document_id=?`, docID); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO documents_fts(document_id, project_id, title, kind, filename, content) VALUES(?,?,?,?,?,?)`,
+		docID, projectID, title, kind, filename, content)
+	return err
+}
+
+// syncFTSIndexes backfills the FTS tables for databases created before the
+// index existed (or after an interrupted write).
+func (s *Store) syncFTSIndexes() {
+	count := func(q string) int {
+		var n int
+		_ = s.db.QueryRow(q).Scan(&n)
+		return n
+	}
+	if count(`SELECT COUNT(*) FROM project_papers`) != count(`SELECT COUNT(*) FROM library_fts`) {
+		s.rebuildLibraryFTS()
+	}
+	if count(`SELECT COUNT(*) FROM documents`) != count(`SELECT COUNT(*) FROM documents_fts`) {
+		s.rebuildDocumentsFTS()
+	}
+}
+
+func (s *Store) rebuildLibraryFTS() {
+	_, _ = s.db.Exec(`DELETE FROM library_fts`)
+	type pair struct{ projectID, paperID string }
+	var pairs []pair
+	rows, err := s.db.Query(`SELECT project_id, paper_id FROM project_papers`)
+	if err == nil {
+		for rows.Next() {
+			var x pair
+			if rows.Scan(&x.projectID, &x.paperID) == nil {
+				pairs = append(pairs, x)
+			}
+		}
+		rows.Close()
+	}
+	for _, x := range pairs {
+		_ = s.reindexLibraryItem(x.projectID, x.paperID)
+	}
+}
+
+func (s *Store) rebuildDocumentsFTS() {
+	_, _ = s.db.Exec(`DELETE FROM documents_fts`)
+	var ids []string
+	rows, err := s.db.Query(`SELECT id FROM documents`)
+	if err == nil {
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+	}
+	for _, id := range ids {
+		_ = s.reindexDocument(id)
+	}
+}
+
+// SearchLibrary runs a full-text search over a project's saved papers,
+// abstracts, TLDRs, tags and notes. It tries an AND of all significant terms
+// first and falls back to OR (ranked by SQLite bm25) when that finds nothing.
+// Results come back in relevance order with notes attached.
+func (s *Store) SearchLibrary(projectID, query string, limit int) ([]*model.LibraryItem, error) {
+	tokens := ftsTokens(query)
+	if len(tokens) == 0 {
+		return []*model.LibraryItem{}, nil
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	ids, err := s.ftsIDs(`SELECT paper_id FROM library_fts WHERE library_fts MATCH ? AND project_id=? ORDER BY bm25(library_fts) LIMIT ?`, projectID, tokens, limit)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]*model.LibraryItem, 0, len(ids))
+	for _, id := range ids {
+		it, ierr := s.GetLibraryItem(projectID, id)
+		if ierr == nil {
+			items = append(items, it)
+		}
+	}
+	return items, nil
+}
+
+func (s *Store) ftsIDs(q, projectID string, tokens []string, limit int) ([]string, error) {
+	run := func(op string) ([]string, error) {
+		rows, err := s.db.Query(q, ftsExpr(tokens, op), projectID, limit)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			ids = append(ids, id)
+		}
+		return ids, rows.Err()
+	}
+	ids, err := run("AND")
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 && len(tokens) > 1 {
+		return run("OR")
+	}
+	return ids, nil
+}
+
+// SearchDocuments runs a full-text search over a project's documents (title,
+// kind, filename and content). Each result includes a short highlighted
+// snippet around the best match.
+func (s *Store) SearchDocuments(projectID, query string, limit int) ([]*model.DocumentSummary, error) {
+	tokens := ftsTokens(query)
+	if len(tokens) == 0 {
+		return []*model.DocumentSummary{}, nil
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	type hit struct{ id, snippet string }
+	run := func(op string) ([]hit, error) {
+		rows, err := s.db.Query(`SELECT document_id, snippet(documents_fts, -1, '[', ']', '…', 24)
+			FROM documents_fts WHERE documents_fts MATCH ? AND project_id=? ORDER BY bm25(documents_fts) LIMIT ?`,
+			ftsExpr(tokens, op), projectID, limit)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []hit
+		for rows.Next() {
+			var h hit
+			if err := rows.Scan(&h.id, &h.snippet); err != nil {
+				return nil, err
+			}
+			out = append(out, h)
+		}
+		return out, rows.Err()
+	}
+	hits, err := run("AND")
+	if err != nil {
+		return nil, err
+	}
+	if len(hits) == 0 && len(tokens) > 1 {
+		hits, err = run("OR")
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := make([]*model.DocumentSummary, 0, len(hits))
+	for _, h := range hits {
+		var d model.DocumentSummary
+		var created, updated int64
+		err := s.db.QueryRow(`SELECT id, project_id, session_id, title, kind, filename, LENGTH(content), created_at, updated_at
+			FROM documents WHERE id=?`, h.id).Scan(&d.ID, &d.ProjectID, &d.SessionID, &d.Title, &d.Kind, &d.Filename, &d.Bytes, &created, &updated)
+		if err != nil {
+			continue
+		}
+		d.CreatedAt = fromMS(created)
+		d.UpdatedAt = fromMS(updated)
+		d.Snippet = h.snippet
+		out = append(out, &d)
+	}
+	return out, nil
 }

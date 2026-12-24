@@ -123,9 +123,11 @@ rnd pdf <ref> [-o out.pdf] [--text]
 rnd project add <path> [--name N] | rnd project list | rnd project remove <id-or-path>
 rnd library add <ref> -p <id|path> --status reading --tags "rag,memory" --note "why it matters"
 rnd library list [-p <project>] [--status S] [--json]
+rnd library search <query...> [-p <project>] [--status S] [--tag T] [--limit 10] [--json]
 rnd library note <paper_id> "finding to remember"
 rnd library remove <paper_id>
 rnd doc list [-p <project>] [--json]
+rnd doc search <query...> [-p <project>] [--limit 10] [--json]
 rnd doc import brief.md --kind literature_review [--title T] [-p <project>]
 rnd doc export <document-id> [-o out.md]          # default: <project>/rnd-docs/<filename>
 rnd providers | rnd models [--provider P] | rnd usage
@@ -145,7 +147,8 @@ stderr. `rnd search` with no `--source` queries all three sources.
 
 `search_papers`, `get_paper`, `get_citations`, `get_references`,
 `get_recommendations`, `get_fulltext`, `save_to_library`, `list_library`,
-`add_library_note`, `list_documents`, `get_document`.
+`search_library`, `add_library_note`, `list_documents`, `search_documents`,
+`get_document`.
 
 Register it with your harness, for example in OpenCode:
 
@@ -170,17 +173,23 @@ and model you pick. Its system prompt and tool set are deliberately scoped to
 | Tool group | Tools |
 |---|---|
 | Scholarly research | `research_search`, `research_paper`, `research_citations`, `research_references`, `research_recommend`, `research_fulltext` |
-| Compounding memory | `library_save`, `library_list`, `library_note` (persistent per-project papers, statuses, tags, notes) |
+| Compounding memory | `library_save`, `library_list`, `library_search`, `library_note` (persistent per-project papers, statuses, tags, notes; SQLite FTS5 full-text search) |
 | Read-only project context | `project_files`, `project_read`, `project_search` (confined to the project root; heavy/build dirs skipped) |
-| Deliverables | `write_document`, `read_document`, `list_documents` — Markdown documents of kind `research_paper`, `design_doc`, `plan`, `literature_review`, `memo` |
+| Deliverables | `write_document`, `read_document`, `list_documents`, `search_documents` — Markdown documents of kind `research_paper`, `design_doc`, `plan`, `literature_review`, `memo` |
 
 There are **no shell or code-editing tools**. Documents live in rnd's SQLite
-database (not in the project folder) until you export them. At the start of
-every session the analyst sees the project's README/AGENTS.md, its saved
-library with notes, and its existing documents, so research compounds across
-sessions. Conversations are compacted automatically as they approach the
-model's context window. Streaming text, reasoning, tool activity, usage and
-document updates arrive in the GUI over SSE.
+database (not in the project folder) until you export them. The project's
+README/AGENTS.md, library and documents are part of every session, so research
+compounds across sessions. SQLite FTS5 indexes library titles, abstracts,
+TLDRs, tags and notes plus document titles and content: the system prompt
+surfaces saved papers and documents **matching the latest user request** first
+(then recent additions) instead of always listing the newest 30/15, and
+`library_search` / `search_documents` (CLI, MCP and GUI too) retrieve older
+material by full text without pulling the whole library into context. Full
+queries are AND-ed first and fall back to any-term OR ranked by bm25.
+Conversations are compacted automatically as they approach the model's context
+window. Streaming text, reasoning, tool activity, usage and document updates
+arrive in the GUI over SSE.
 
 HTTPS details: streaming SSE is used for chat completions, with graceful retry
 without `stream_options` and a fallback for non-streaming JSON responses. An
@@ -209,7 +218,7 @@ in-flight request.
 │  internal/mcp        MCP stdio server for external agent harnesses               │
 │  internal/server     HTTP API, SSE hub, static assets, token auth, export        │
 │  internal/store      SQLite (papers, aliases, cache, projects, library, notes,   │
-│                      sessions, messages, documents)                              │
+│                      sessions, messages, documents, FTS5 search indexes)         │
 │  internal/cli        cobra commands                                               │
 └───────────┬──────────────────────────────────────────────────────┬───────────────┘
             │ OpenAI-compatible streaming APIs                     │ MCP stdio / CLI
@@ -225,9 +234,10 @@ Default secret-free HTTP API surface (all under `/api/`, bearer token required):
 `GET /api/health`, `GET|PUT /api/config`, `GET /api/providers`, `GET /api/models`,
 `GET /api/usage`, `GET|POST /api/projects`, `PATCH|DELETE /api/projects/{id}`,
 `GET /api/projects/{id}/git`, `GET /api/research/{search,paper,citations,references,recommend}`,
-`POST /api/research/fulltext`, `GET|POST|PATCH|DELETE /api/projects/{id}/library`,
-`POST /api/projects/{id}/library/notes`, `GET /api/projects/{id}/documents`,
-`GET|DELETE /api/documents/{id}`, `POST /api/documents/{id}/export`,
+`POST /api/research/fulltext`, `GET|POST|PATCH|DELETE /api/projects/{id}/library`
+(`?q=` runs full-text library search), `POST /api/projects/{id}/library/notes`,
+`GET /api/projects/{id}/documents` (`?q=` runs full-text document search with
+snippets), `GET|DELETE /api/documents/{id}`, `POST /api/documents/{id}/export`,
 `GET /api/documents/{id}/download`, `GET|POST /api/projects/{id}/sessions`,
 `GET|PATCH|DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/{prompt,interrupt}`,
 `GET /api/events` (SSE).
@@ -251,11 +261,14 @@ production bundle is written to `internal/webui/dist/` and embedded with the
 uses `embed_default.go` so tests and CLI/API development work without Node.
 
 Tests cover identifier normalisation, store/paper alias merging and library
-docs, research merging/caching/fallbacks with fake source servers, the
-OpenAI-compatible streaming client (tool calls, reasoning, retries, error
-envelopes), the analyst loop (documents, research tools, read-only confinement,
-compaction, interruption), the MCP protocol, and the HTTP API (auth, masking,
-projects, library, documents, sessions with the offline mock provider, SSE).
+docs, SQLite FTS5 library/document search (incremental reindex, backfill,
+project isolation), research merging/caching/fallbacks with fake source
+servers, the OpenAI-compatible streaming client (tool calls, reasoning, retries,
+error envelopes), the analyst loop (documents, research and search tools,
+query-relevant system prompt selection, read-only confinement, compaction,
+interruption), the MCP protocol (including search tools), and the HTTP API
+(auth, masking, projects, library/document search, documents, sessions with the
+offline mock provider, SSE).
 
 ---
 

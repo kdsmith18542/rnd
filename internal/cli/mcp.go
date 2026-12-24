@@ -19,7 +19,8 @@ func newMCPCmd() *cobra.Command {
 Coding agent harnesses (OpenCode, Claude Code, Codex, Goose, Cline, …) can call
 rnd's research tools directly: search_papers, get_paper, get_citations,
 get_references, get_recommendations, get_fulltext, save_to_library,
-list_library, add_library_note, list_documents, get_document.
+list_library, search_library, add_library_note, list_documents,
+search_documents, get_document.
 
 Only JSON-RPC messages are written to stdout. Register it with your harness, e.g.:
 

@@ -163,7 +163,7 @@ func (s *Server) handle(ctx context.Context, raw []byte) ([]byte, bool) {
 			"protocolVersion": pv,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]any{"name": "rnd", "title": "rnd research workbench", "version": version.Version},
-			"instructions":    "rnd provides scholarly literature search (Semantic Scholar, OpenAlex, arXiv), citation/reference/recommendation graphs, open-access full text, a persistent per-project research library with notes, and R&D documents authored in the rnd GUI. Before implementing unfamiliar algorithms or design choices, search the literature, read key papers, and save useful findings to the project library for future sessions. Cite papers by title and ID.",
+			"instructions":    "rnd provides scholarly literature search (Semantic Scholar, OpenAlex, arXiv), citation/reference/recommendation graphs, open-access full text, a persistent per-project research library with notes, and R&D documents authored in the rnd GUI. Check the project's existing knowledge first with search_library and search_documents (full-text search over saved papers, notes and deliverables), and use list_library / list_documents when you need everything. Before implementing unfamiliar algorithms or design choices, search the literature, read key papers, and save useful findings to the project library for future sessions. Cite papers by title and ID.",
 		}, nil)
 	case "ping":
 		return respond(map[string]any{}, nil)
@@ -276,6 +276,17 @@ func (s *Server) tools() []toolDef {
 			}),
 		},
 		{
+			Name:        "search_library",
+			Description: "Full-text search the project's saved research library: paper titles, abstracts, TLDRs, tags and notes. Prefer this over list_library when looking for prior findings on a topic. All terms must match first; if nothing matches all of them, results matching any term are returned ranked by relevance.",
+			InputSchema: schema(map[string]any{
+				"query":   map[string]any{"type": "string", "description": "Search terms: method, benchmark, acronym, concept or phrase"},
+				"status":  map[string]any{"type": "string", "enum": []string{"inbox", "reading", "used", "cited", "discarded"}, "description": "Optional status filter"},
+				"tag":     map[string]any{"type": "string", "description": "Optional tag filter"},
+				"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 25, "description": "Maximum results (default 10)"},
+				"project": projectProp,
+			}, "query"),
+		},
+		{
 			Name:        "add_library_note",
 			Description: "Append a finding or note to a paper in the project's research library (adds the paper to the library if needed).",
 			InputSchema: schema(map[string]any{
@@ -290,14 +301,42 @@ func (s *Server) tools() []toolDef {
 			InputSchema: schema(map[string]any{"project": projectProp}),
 		},
 		{
+			Name:        "search_documents",
+			Description: "Full-text search the selected project's R&D documents (plans, design docs, literature reviews, research papers) by title, kind, file name or content. Returns document IDs, metadata and a highlighted snippet around the match; follow with get_document to read a full document.",
+			InputSchema: schema(map[string]any{
+				"query":   map[string]any{"type": "string", "description": "Search terms to find in document titles or content"},
+				"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum documents (default 5)"},
+				"project": projectProp,
+			}, "query"),
+		},
+		{
 			Name:        "get_document",
 			Description: "Read a full R&D document (Markdown) from the selected project by document ID.",
 			InputSchema: schema(map[string]any{
-				"document_id": map[string]any{"type": "string", "description": "Document ID from list_documents"},
+				"document_id": map[string]any{"type": "string", "description": "Document ID from list_documents or search_documents"},
 				"project":     projectProp,
 			}, "document_id"),
 		},
 	}
+}
+
+// libraryEntry renders a library item for MCP responses (shared by
+// list_library and search_library).
+func libraryEntry(it *model.LibraryItem) map[string]any {
+	m := briefPaper(it.Paper, false)
+	m["paper_id"] = it.Paper.ID
+	m["status"] = it.Status
+	if len(it.Tags) > 0 {
+		m["tags"] = it.Tags
+	}
+	if len(it.Notes) > 0 {
+		var notes []string
+		for _, n := range it.Notes {
+			notes = append(notes, research.TruncateText(n.Body, 600))
+		}
+		m["notes"] = notes
+	}
+	return m
 }
 
 func (s *Server) projectFor(ref string) (*model.Project, error) {
@@ -637,22 +676,77 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 					continue
 				}
 			}
-			m := briefPaper(it.Paper, false)
-			m["paper_id"] = it.Paper.ID
-			m["status"] = it.Status
-			if len(it.Tags) > 0 {
-				m["tags"] = it.Tags
-			}
-			if len(it.Notes) > 0 {
-				var notes []string
-				for _, n := range it.Notes {
-					notes = append(notes, research.TruncateText(n.Body, 600))
-				}
-				m["notes"] = notes
-			}
-			out = append(out, m)
+			out = append(out, libraryEntry(it))
 		}
 		return jsonText(map[string]any{"project_id": pr.ID, "count": len(out), "items": out})
+
+	case "search_library":
+		var a struct {
+			Query   string `json:"query"`
+			Status  string `json:"status"`
+			Tag     string `json:"tag"`
+			Limit   int    `json:"limit"`
+			Project string `json:"project"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return "", fmt.Errorf("invalid arguments: %v", err)
+		}
+		if strings.TrimSpace(a.Query) == "" {
+			return "", errors.New("query is required")
+		}
+		if a.Limit <= 0 {
+			a.Limit = 10
+		}
+		if a.Limit > 25 {
+			a.Limit = 25
+		}
+		status := strings.ToLower(strings.TrimSpace(a.Status))
+		if status != "" {
+			ok := false
+			for _, v := range []string{"inbox", "reading", "used", "cited", "discarded"} {
+				if status == v {
+					ok = true
+				}
+			}
+			if !ok {
+				return "", fmt.Errorf("invalid status %q", a.Status)
+			}
+		}
+		tag := strings.TrimSpace(a.Tag)
+		pr, err := s.projectFor(a.Project)
+		if err != nil {
+			return "", err
+		}
+		fetchLimit := a.Limit
+		if status != "" || tag != "" {
+			fetchLimit = 100
+		}
+		items, err := s.Store.SearchLibrary(pr.ID, a.Query, fetchLimit)
+		if err != nil {
+			return "", err
+		}
+		out := make([]any, 0, len(items))
+		for _, it := range items {
+			if status != "" && it.Status != status {
+				continue
+			}
+			if tag != "" {
+				found := false
+				for _, t := range it.Tags {
+					if strings.EqualFold(t, tag) {
+						found = true
+					}
+				}
+				if !found {
+					continue
+				}
+			}
+			out = append(out, libraryEntry(it))
+			if len(out) >= a.Limit {
+				break
+			}
+		}
+		return jsonText(map[string]any{"project_id": pr.ID, "query": a.Query, "count": len(out), "items": out})
 
 	case "add_library_note":
 		var a struct {
@@ -703,6 +797,41 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			out = append(out, map[string]any{"document_id": d.ID, "title": d.Title, "kind": d.Kind, "filename": d.Filename, "bytes": d.Bytes, "updated_at": d.UpdatedAt})
 		}
 		return jsonText(map[string]any{"project_id": pr.ID, "count": len(out), "documents": out})
+
+	case "search_documents":
+		var a struct {
+			Query   string `json:"query"`
+			Limit   int    `json:"limit"`
+			Project string `json:"project"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return "", fmt.Errorf("invalid arguments: %v", err)
+		}
+		if strings.TrimSpace(a.Query) == "" {
+			return "", errors.New("query is required")
+		}
+		if a.Limit <= 0 {
+			a.Limit = 5
+		}
+		if a.Limit > 10 {
+			a.Limit = 10
+		}
+		pr, err := s.projectFor(a.Project)
+		if err != nil {
+			return "", err
+		}
+		docs, err := s.Store.SearchDocuments(pr.ID, a.Query, a.Limit)
+		if err != nil {
+			return "", err
+		}
+		out := make([]any, 0, len(docs))
+		for _, d := range docs {
+			out = append(out, map[string]any{
+				"document_id": d.ID, "title": d.Title, "kind": d.Kind, "filename": d.Filename,
+				"bytes": d.Bytes, "updated_at": d.UpdatedAt, "snippet": d.Snippet,
+			})
+		}
+		return jsonText(map[string]any{"project_id": pr.ID, "query": a.Query, "count": len(out), "documents": out})
 
 	case "get_document":
 		var a struct {

@@ -282,5 +282,103 @@ func newLibraryCmd() *cobra.Command {
 	removeCmd.Flags().StringVarP(&removeProject, "project", "p", "", "Project ID or path (default: current directory)")
 	cmd.AddCommand(removeCmd)
 
+	// search
+	var searchProject, searchStatus, searchTag string
+	var searchLimit int
+	var searchJSON bool
+	searchCmd := &cobra.Command{
+		Use:   "search <query...>",
+		Short: "Full-text search saved papers, notes, abstracts, TLDRs and tags",
+		Long:  "Full-text search (SQLite FTS5) over a project's saved papers: titles, abstracts, TLDRs, tags and notes.\nAll terms must match first; when nothing matches all of them, results matching any term are returned ranked by relevance.",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			query := strings.Join(args, " ")
+			status := strings.ToLower(strings.TrimSpace(searchStatus))
+			if !validStatusValue(status) {
+				return fmt.Errorf("invalid status %q (valid: inbox, reading, used, cited, discarded)", searchStatus)
+			}
+			if searchLimit <= 0 {
+				searchLimit = 10
+			}
+			if searchLimit > 100 {
+				searchLimit = 100
+			}
+			tag := strings.ToLower(strings.TrimSpace(searchTag))
+			fetchLimit := searchLimit
+			if status != "" || tag != "" {
+				fetchLimit = 100
+			}
+			return withRuntime(func(rt *Runtime) error {
+				pr, err := resolveProject(rt, searchProject)
+				if err != nil {
+					return err
+				}
+				hits, err := rt.Store.SearchLibrary(pr.ID, query, fetchLimit)
+				if err != nil {
+					return err
+				}
+				filtered := make([]*model.LibraryItem, 0, len(hits))
+				for _, it := range hits {
+					if status != "" && it.Status != status {
+						continue
+					}
+					if tag != "" && !hasTag(it.Tags, tag) {
+						continue
+					}
+					filtered = append(filtered, it)
+					if len(filtered) >= searchLimit {
+						break
+					}
+				}
+				if searchJSON {
+					return printJSON(cmd.OutOrStdout(), map[string]any{"project_id": pr.ID, "query": query, "count": len(filtered), "items": filtered})
+				}
+				if len(filtered) == 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "No library papers match %q in %s.\n", query, pr.Name)
+					return nil
+				}
+				noun := "papers"
+				if len(filtered) == 1 {
+					noun = "paper"
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Matches for %q in %s (%d %s)\n\n", query, pr.Name, len(filtered), noun)
+				for _, it := range filtered {
+					printLibraryItem(cmd, it)
+				}
+				return nil
+			})
+		},
+	}
+	searchCmd.Flags().StringVarP(&searchProject, "project", "p", "", "Project ID or path (default: current directory)")
+	searchCmd.Flags().StringVar(&searchStatus, "status", "", "Filter by status (inbox, reading, used, cited, discarded)")
+	searchCmd.Flags().StringVar(&searchTag, "tag", "", "Filter by tag")
+	searchCmd.Flags().IntVar(&searchLimit, "limit", 10, "Maximum results (1-100)")
+	searchCmd.Flags().BoolVar(&searchJSON, "json", false, "Output JSON")
+	cmd.AddCommand(searchCmd)
+
 	return cmd
+}
+
+func hasTag(tags []string, want string) bool {
+	for _, t := range tags {
+		if strings.EqualFold(t, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func printLibraryItem(cmd *cobra.Command, it *model.LibraryItem) {
+	p := it.Paper
+	year := ""
+	if p.Year > 0 {
+		year = fmt.Sprintf(" (%d)", p.Year)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s — %s%s\n", it.Status, p.ID, p.Title, year)
+	if len(it.Tags) > 0 {
+		fmt.Fprintf(cmd.OutOrStdout(), "    tags: %s\n", strings.Join(it.Tags, ", "))
+	}
+	for _, n := range it.Notes {
+		fmt.Fprintf(cmd.OutOrStdout(), "    note: %s\n", n.Body)
+	}
 }

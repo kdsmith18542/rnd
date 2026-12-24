@@ -138,6 +138,7 @@ export interface DocumentSummary {
   kind: string;
   filename: string;
   bytes: number;
+  snippet?: string;
   created_at: string;
   updated_at: string;
 }

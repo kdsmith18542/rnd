@@ -396,6 +396,87 @@ func TestResearchLibraryAndDocumentsFlow(t *testing.T) {
 	}
 }
 
+func TestLibraryAndDocumentSearchEndpoints(t *testing.T) {
+	s := newTestServer(t, false)
+	pid := s.createProject()
+
+	p1, err := s.st.SavePaper(&model.Paper{Title: "Speculative Decoding on Home Routers", ArxivID: "2401.30001", Year: 2025, Abstract: "A drafter proposes tokens; the target verifies."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.st.AddToLibrary(pid, p1, "reading", "speculation,home"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.st.AddNote(pid, p1, "Accepted length reached 3.2 tokens with confidence scheduling."); err != nil {
+		t.Fatal(err)
+	}
+	p2, _ := s.st.SavePaper(&model.Paper{Title: "Tomato Gardening", ArxivID: "2401.30002", Abstract: "Soil and water."})
+	if err := s.st.AddToLibrary(pid, p2, "inbox", "gardening"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Library search by note text, with query echoed; limit and filters apply.
+	code, res := s.jsonReq(http.MethodGet, "/api/projects/"+pid+"/library?q=confidence%20accepted", nil)
+	if code != http.StatusOK || res["query"] != "confidence accepted" {
+		t.Fatalf("library search: %d %v", code, res)
+	}
+	items := res["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["paper"].(map[string]any)["id"] != p1 || items[0].(map[string]any)["status"] != "reading" {
+		t.Fatalf("library search items = %v", items)
+	}
+	code, res = s.jsonReq(http.MethodGet, "/api/projects/"+pid+"/library?q=speculative%20gardening&limit=1", nil)
+	if code != http.StatusOK || len(res["items"].([]any)) != 1 {
+		t.Fatalf("library search limit: %d %v", code, res)
+	}
+	// Absent/blank q keeps the full library list.
+	code, res = s.jsonReq(http.MethodGet, "/api/projects/"+pid+"/library?q=", nil)
+	if code != http.StatusOK || len(res["items"].([]any)) != 2 || res["query"] != nil {
+		t.Fatalf("library list fallback: %d %v", code, res)
+	}
+
+	// Documents: content search returns a snippet; blank q lists all.
+	d1 := &model.Document{ProjectID: pid, Title: "KV Privacy Review", Kind: model.DocKindReview, Content: "# KV Privacy\n\nThe KvTrail classifier infers prompt domains from eviction footprints."}
+	if err := s.st.SaveDocument(d1); err != nil {
+		t.Fatal(err)
+	}
+	d2 := &model.Document{ProjectID: pid, Title: "Routing Plan", Kind: model.DocKindPlan, Content: "# Plan\n\nRelay capacity and donor shares."}
+	if err := s.st.SaveDocument(d2); err != nil {
+		t.Fatal(err)
+	}
+	code, res = s.jsonReq(http.MethodGet, "/api/projects/"+pid+"/documents?q=KvTrail%20footprints", nil)
+	if code != http.StatusOK || res["query"] != "KvTrail footprints" {
+		t.Fatalf("document search: %d %v", code, res)
+	}
+	docs := res["documents"].([]any)
+	if len(docs) != 1 || docs[0].(map[string]any)["id"] != d1.ID || docs[0].(map[string]any)["snippet"] == "" {
+		t.Fatalf("document search results = %v", docs)
+	}
+	code, res = s.jsonReq(http.MethodGet, "/api/projects/"+pid+"/documents?q=zzzznotpresent", nil)
+	if code != http.StatusOK || len(res["documents"].([]any)) != 0 {
+		t.Fatalf("document search no match: %d %v", code, res)
+	}
+	code, res = s.jsonReq(http.MethodGet, "/api/projects/"+pid+"/documents", nil)
+	if code != http.StatusOK || len(res["documents"].([]any)) != 2 {
+		t.Fatalf("document list fallback: %d %v", code, res)
+	}
+	// Another project's saved material is not searchable here.
+	other, err := s.st.CreateProject(t.TempDir(), "Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.st.AddToLibrary(other.ID, p1, "used", "speculation")
+	otherDoc := &model.Document{ProjectID: other.ID, Title: "Foreign", Kind: model.DocKindMemo, Content: "KvTrail foreign copy."}
+	_ = s.st.SaveDocument(otherDoc)
+	_, res = s.jsonReq(http.MethodGet, "/api/projects/"+pid+"/library?q=speculative", nil)
+	if len(res["items"].([]any)) != 1 {
+		t.Fatalf("library search leaked from other project: %v", res)
+	}
+	_, res = s.jsonReq(http.MethodGet, "/api/projects/"+pid+"/documents?q=KvTrail", nil)
+	if len(res["documents"].([]any)) != 1 {
+		t.Fatalf("document search leaked from other project: %v", res)
+	}
+}
+
 func TestSessionsMockAgentFlow(t *testing.T) {
 	s := newTestServer(t, true)
 	pid := s.createProject()

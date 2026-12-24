@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -78,6 +78,10 @@ export default function ResearchView({ project, onToast }: Props) {
   const [libLoading, setLibLoading] = useState(false);
   const [libErr, setLibErr] = useState('');
   const [libFilter, setLibFilter] = useState('');
+  const [libResults, setLibResults] = useState<LibraryItem[]>([]);
+  const [libSearching, setLibSearching] = useState(false);
+  const [libSearchErr, setLibSearchErr] = useState('');
+  const libSearchSeq = useRef(0);
 
   const [selected, setSelected] = useState<Paper | null>(null);
   const [openingRef, setOpeningRef] = useState(false);
@@ -95,6 +99,35 @@ export default function ResearchView({ project, onToast }: Props) {
     }
   }, [project.id]);
 
+  const runLibrarySearch = useCallback(
+    async (q: string) => {
+      const seq = ++libSearchSeq.current;
+      const text = q.trim();
+      if (!text) {
+        setLibResults([]);
+        setLibSearching(false);
+        setLibSearchErr('');
+        return;
+      }
+      setLibSearching(true);
+      try {
+        const res = await api<{ items: LibraryItem[] | null }>(
+          `/api/projects/${project.id}/library?q=${encodeURIComponent(text)}&limit=40`,
+        );
+        if (seq !== libSearchSeq.current) return;
+        setLibResults(res.items || []);
+        setLibSearchErr('');
+      } catch (err) {
+        if (seq !== libSearchSeq.current) return;
+        setLibResults([]);
+        setLibSearchErr(errorMessage(err));
+      } finally {
+        if (seq === libSearchSeq.current) setLibSearching(false);
+      }
+    },
+    [project.id],
+  );
+
   useEffect(() => {
     setSelected(null);
     setResult(null);
@@ -102,6 +135,22 @@ export default function ResearchView({ project, onToast }: Props) {
     setMode('search');
     void refreshLibrary();
   }, [project.id, refreshLibrary]);
+
+  // Full-text library search (SQLite FTS5), debounced while typing and
+  // refreshed whenever the library changes (notes, tags, removals).
+  useEffect(() => {
+    const q = libFilter.trim();
+    if (!q) {
+      libSearchSeq.current++;
+      setLibResults([]);
+      setLibSearching(false);
+      setLibSearchErr('');
+      return;
+    }
+    setLibSearching(true);
+    const timer = window.setTimeout(() => void runLibrarySearch(q), 150);
+    return () => window.clearTimeout(timer);
+  }, [libFilter, runLibrarySearch, libItems]);
 
   const selectedItem = useMemo(() => {
     if (!selected) return null;
@@ -150,14 +199,9 @@ export default function ResearchView({ project, onToast }: Props) {
     });
   }
 
-  const filteredLibrary = useMemo(() => {
-    const f = libFilter.trim().toLowerCase();
-    if (!f) return libItems;
-    return libItems.filter((it) => {
-      const hay = `${it.paper.title} ${(it.paper.authors || []).map((a) => a.name).join(' ')} ${(it.tags || []).join(' ')} ${(it.notes || []).map((n) => n.body).join(' ')} ${it.paper.id}`.toLowerCase();
-      return hay.includes(f);
-    });
-  }, [libItems, libFilter]);
+  const libFilterText = libFilter.trim();
+  const libSearchActive = libFilterText !== '';
+  const filteredLibrary = libSearchActive ? libResults : libItems;
 
   const isSaved = (p: Paper) => libItems.some((it) => samePaper(it.paper, p));
 
@@ -217,7 +261,18 @@ export default function ResearchView({ project, onToast }: Props) {
             <div className="search-form">
               <div className="search-input-wrap">
                 <Search size={15} className="search-icon" />
-                <input className="input search-input" value={libFilter} onChange={(e) => setLibFilter(e.target.value)} placeholder="Filter library by title, tag or note…" />
+                <input
+                  className="input search-input"
+                  value={libFilter}
+                  onChange={(e) => setLibFilter(e.target.value)}
+                  placeholder="Search saved papers: titles, abstracts, notes, tags…"
+                  aria-label="Full-text search the project library"
+                />
+                {libFilter ? (
+                  <button type="button" className="icon-btn search-clear" onClick={() => setLibFilter('')} title="Clear search">
+                    <X size={14} />
+                  </button>
+                ) : null}
               </div>
             </div>
           )}
@@ -287,6 +342,7 @@ export default function ResearchView({ project, onToast }: Props) {
           ) : (
             <>
               {libErr ? <div className="notice notice-error"><AlertTriangle size={15} /> <div>{libErr}</div></div> : null}
+              {libSearchErr ? <div className="notice notice-error"><AlertTriangle size={15} /> <div>{libSearchErr}</div></div> : null}
               {libLoading && libItems.length === 0 ? (
                 <div className="list-state"><Loader2 size={20} className="spin" /><div>Loading library…</div></div>
               ) : libItems.length === 0 ? (
@@ -295,29 +351,45 @@ export default function ResearchView({ project, onToast }: Props) {
                   <div>No papers saved yet.</div>
                   <div className="muted small">Search and save papers, or let the Analyst save them with notes while it researches.</div>
                 </div>
+              ) : libSearchActive && libSearching && libResults.length === 0 ? (
+                <div className="list-state"><Loader2 size={20} className="spin" /><div>Searching library…</div></div>
               ) : filteredLibrary.length === 0 ? (
-                <div className="list-state"><div>No library papers match “{libFilter}”.</div></div>
+                <div className="list-state">
+                  <div>{libSearchActive ? <>No library papers match “{libFilterText}”.</> : 'No papers saved yet.'}</div>
+                  {libSearchActive ? <div className="muted small">Search covers titles, abstracts, TLDRs, tags and notes.</div> : null}
+                </div>
               ) : (
-                filteredLibrary.map((it) => (
-                  <button key={it.paper.id} className={`lib-row ${selected?.id === it.paper.id ? 'active' : ''}`} onClick={() => setSelected(it.paper)}>
-                    <div className="lib-row-top">
-                      <span className={`status-chip status-${it.status}`}>{STATUS_LABEL[it.status] || it.status}</span>
-                      <span className="faint small">{timeAgo(it.added_at)}</span>
+                <>
+                  {libSearchActive ? (
+                    <div className="result-summary">
+                      <span>
+                        {libSearching
+                          ? `Searching “${libFilterText}”…`
+                          : `${filteredLibrary.length} match${filteredLibrary.length === 1 ? '' : 'es'} for “${libFilterText}”`}
+                      </span>
                     </div>
-                    <div className="paper-row-title">{it.paper.title}</div>
-                    <div className="paper-row-authors">{authorsLine(it.paper) || it.paper.id}</div>
-                    {it.tags && it.tags.length > 0 ? (
-                      <div className="tag-row">
-                        {it.tags.map((t) => (
-                          <span key={t} className="tag-soft">#{t}</span>
-                        ))}
+                  ) : null}
+                  {filteredLibrary.map((it) => (
+                    <button key={it.paper.id} className={`lib-row ${selected?.id === it.paper.id ? 'active' : ''}`} onClick={() => setSelected(it.paper)}>
+                      <div className="lib-row-top">
+                        <span className={`status-chip status-${it.status}`}>{STATUS_LABEL[it.status] || it.status}</span>
+                        <span className="faint small">{timeAgo(it.added_at)}</span>
                       </div>
-                    ) : null}
-                    {it.notes && it.notes.length > 0 ? (
-                      <div className="lib-note-preview">{it.notes[it.notes.length - 1].body}</div>
-                    ) : null}
-                  </button>
-                ))
+                      <div className="paper-row-title">{it.paper.title}</div>
+                      <div className="paper-row-authors">{authorsLine(it.paper) || it.paper.id}</div>
+                      {it.tags && it.tags.length > 0 ? (
+                        <div className="tag-row">
+                          {it.tags.map((t) => (
+                            <span key={t} className="tag-soft">#{t}</span>
+                          ))}
+                        </div>
+                      ) : null}
+                      {it.notes && it.notes.length > 0 ? (
+                        <div className="lib-note-preview">{it.notes[it.notes.length - 1].body}</div>
+                      ) : null}
+                    </button>
+                  ))}
+                </>
               )}
             </>
           )}

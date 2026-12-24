@@ -120,8 +120,8 @@ func TestServeProtocol(t *testing.T) {
 
 	// tools/list
 	tools, _ := resps[1].Result["tools"].([]any)
-	if len(tools) != 11 {
-		t.Fatalf("tools = %d, want 11", len(tools))
+	if len(tools) != 13 {
+		t.Fatalf("tools = %d, want 13", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tl := range tools {
@@ -131,7 +131,7 @@ func TestServeProtocol(t *testing.T) {
 			t.Errorf("tool %v has no inputSchema", m["name"])
 		}
 	}
-	for _, want := range []string{"search_papers", "get_paper", "get_citations", "get_references", "get_recommendations", "get_fulltext", "save_to_library", "list_library", "add_library_note", "list_documents", "get_document"} {
+	for _, want := range []string{"search_papers", "get_paper", "get_citations", "get_references", "get_recommendations", "get_fulltext", "save_to_library", "list_library", "search_library", "add_library_note", "list_documents", "search_documents", "get_document"} {
 		if !names[want] {
 			t.Errorf("missing tool %q", want)
 		}
@@ -248,4 +248,115 @@ func TestDocumentsAndProtocolVersionNegotiation(t *testing.T) {
 	if isErr, _ := r.Result["isError"].(bool); !isErr || !strings.Contains(toolText(r.Result), "invalid status") {
 		t.Fatalf("invalid status result = %+v", r.Result)
 	}
+}
+
+func TestSearchLibraryAndSearchDocumentsTools(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	pid := srv.DefaultProject.ID
+	p1, err := st.SavePaper(&model.Paper{Title: "Speculative Decoding on Home Routers", ArxivID: "2401.20001", Year: 2025, Abstract: "A drafter proposes tokens and the target verifies them."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddToLibrary(pid, p1, "reading", "speculation"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddNote(pid, p1, "Accepted length reached 3.2 tokens with confidence scheduling."); err != nil {
+		t.Fatal(err)
+	}
+	p2, err := st.SavePaper(&model.Paper{Title: "Soil Microbiology Handbook", ArxivID: "2401.20002", Abstract: "Nitrogen fixation in legumes."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddToLibrary(pid, p2, "inbox", "biology"); err != nil {
+		t.Fatal(err)
+	}
+	d1 := &model.Document{ProjectID: pid, Title: "KV Privacy Review", Kind: model.DocKindReview, Content: "# KV Privacy\n\nThe KvTrail classifier infers prompt domains from cache eviction footprints."}
+	if err := st.SaveDocument(d1); err != nil {
+		t.Fatal(err)
+	}
+	d2 := &model.Document{ProjectID: pid, Title: "Routing Plan", Kind: model.DocKindPlan, Content: "# Plan\n\nRelay capacity and donor shares."}
+	if err := st.SaveDocument(d2); err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(id int, name, args string) toolCallResult {
+		t.Helper()
+		raw := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, id, name, args)
+		out, ok := srv.handle(context.Background(), []byte(raw))
+		if !ok {
+			t.Fatalf("no response for %s", raw)
+		}
+		var r rpcResp
+		if err := json.Unmarshal(out, &r); err != nil {
+			t.Fatal(err)
+		}
+		isErr, _ := r.Result["isError"].(bool)
+		return toolCallResult{Text: toolText(r.Result), IsErr: isErr}
+	}
+
+	// Search by note text; the OR fallback spans two papers; limits and filters apply.
+	res := call(1, "search_library", `{"query":"accepted length confidence"}`)
+	if res.IsErr || !strings.Contains(res.Text, p1) || !strings.Contains(res.Text, "Accepted length reached") || strings.Contains(res.Text, "Soil Microbiology") {
+		t.Fatalf("search_library note = %+v", res)
+	}
+	if !strings.Contains(res.Text, `"status":"reading"`) || !strings.Contains(res.Text, `"speculation"`) {
+		t.Fatalf("search_library metadata missing: %s", res.Text)
+	}
+	res = call(2, "search_library", `{"query":"speculative nitrogen"}`)
+	if res.IsErr || !strings.Contains(res.Text, p1) || !strings.Contains(res.Text, p2) || !strings.Contains(res.Text, `"count":2`) {
+		t.Fatalf("search_library OR fallback = %+v", res)
+	}
+	res = call(3, "search_library", `{"query":"speculative nitrogen","limit":1}`)
+	if res.IsErr || !strings.Contains(res.Text, `"count":1`) {
+		t.Fatalf("search_library limit = %+v", res)
+	}
+	res = call(4, "search_library", `{"query":"speculative decoding","status":"used"}`)
+	if res.IsErr || !strings.Contains(res.Text, `"count":0`) {
+		t.Fatalf("search_library status filter = %+v", res)
+	}
+	res = call(5, "search_library", `{"query":"speculative decoding","tag":"speculation"}`)
+	if res.IsErr || !strings.Contains(res.Text, `"count":1`) || !strings.Contains(res.Text, p1) {
+		t.Fatalf("search_library tag filter = %+v", res)
+	}
+	for _, bad := range []string{`{"query":"  "}`, `{"query":"x","status":"bogus"}`} {
+		if res := call(6, "search_library", bad); !res.IsErr {
+			t.Errorf("search_library %s should error, got %s", bad, res.Text)
+		}
+	}
+
+	// Document search returns IDs, metadata and a snippet; no matches is empty.
+	res = call(7, "search_documents", `{"query":"KvTrail footprints"}`)
+	if res.IsErr || !strings.Contains(res.Text, d1.ID) || !strings.Contains(res.Text, "KV Privacy Review") || !strings.Contains(res.Text, `"snippet":`) || strings.Contains(res.Text, "Routing Plan") {
+		t.Fatalf("search_documents = %+v", res)
+	}
+	res = call(8, "search_documents", `{"query":"donor shares relay"}`)
+	if res.IsErr || !strings.Contains(res.Text, d2.ID) || strings.Contains(res.Text, d1.ID) {
+		t.Fatalf("search_documents plan = %+v", res)
+	}
+	res = call(9, "search_documents", `{"query":"zzzznotpresent"}`)
+	if res.IsErr || !strings.Contains(res.Text, `"count":0`) {
+		t.Fatalf("search_documents no match = %+v", res)
+	}
+	if res := call(10, "search_documents", `{"query":" "}`); !res.IsErr {
+		t.Errorf("search_documents empty query should error, got %s", res.Text)
+	}
+
+	// Documents in another project are not visible through the default project.
+	other, err := st.CreateProject(t.TempDir(), "Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := &model.Document{ProjectID: other.ID, Title: "Foreign", Kind: model.DocKindMemo, Content: "KvTrail only lives here."}
+	if err := st.SaveDocument(foreign); err != nil {
+		t.Fatal(err)
+	}
+	res = call(11, "search_documents", `{"query":"KvTrail","project":"`+other.ID+`"}`)
+	if res.IsErr || !strings.Contains(res.Text, foreign.ID) || strings.Contains(res.Text, d1.ID) {
+		t.Fatalf("search_documents project scoping = %+v", res)
+	}
+}
+
+type toolCallResult struct {
+	Text  string
+	IsErr bool
 }

@@ -142,6 +142,7 @@ type DocumentSummary struct {
 	Kind      string    `json:"kind"`
 	Filename  string    `json:"filename"`
 	Bytes     int       `json:"bytes"`
+	Snippet   string    `json:"snippet,omitempty"` // highlighted match excerpt (search results only)
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

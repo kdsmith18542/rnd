@@ -75,6 +75,19 @@ func queryInt(r *http.Request, key string, def int) int {
 	return n
 }
 
+// queryIntClamped parses an integer query parameter, defaults it, and clamps
+// the result to [1, max].
+func queryIntClamped(r *http.Request, key string, def, max int) int {
+	n := queryInt(r, key, def)
+	if n < 1 {
+		n = 1
+	}
+	if n > max {
+		n = max
+	}
+	return n
+}
+
 func queryBool(r *http.Request, key string) bool {
 	v := strings.ToLower(strings.TrimSpace(r.URL.Query().Get(key)))
 	return v == "1" || v == "true" || v == "yes"
@@ -512,6 +525,17 @@ func (a *App) handleListLibrary(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q != "" {
+		limit := queryIntClamped(r, "limit", 30, 100)
+		items, err := a.Store.SearchLibrary(pr.ID, q, limit)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items, "query": q})
+		return
+	}
 	items, err := a.Store.ListLibrary(pr.ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -678,6 +702,17 @@ func (a *App) handleAddNote(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleListDocuments(w http.ResponseWriter, r *http.Request) {
 	pr, ok := a.projectFromPath(w, r)
 	if !ok {
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q != "" {
+		limit := queryIntClamped(r, "limit", 20, 50)
+		docs, err := a.Store.SearchDocuments(pr.ID, q, limit)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"documents": docs, "query": q})
 		return
 	}
 	docs, err := a.Store.ListDocuments(pr.ID)

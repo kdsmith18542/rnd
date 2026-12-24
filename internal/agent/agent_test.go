@@ -383,7 +383,7 @@ func TestProjectToolsAreReadOnlyAndConfined(t *testing.T) {
 			t.Errorf("toolbox must not contain coding tool %q", forbidden)
 		}
 	}
-	wantTools := []string{"research_search", "research_paper", "research_citations", "research_references", "research_recommend", "research_fulltext", "library_save", "library_list", "library_note", "project_files", "project_read", "project_search", "write_document", "read_document", "list_documents"}
+	wantTools := []string{"research_search", "research_paper", "research_citations", "research_references", "research_recommend", "research_fulltext", "library_save", "library_list", "library_search", "library_note", "project_files", "project_read", "project_search", "write_document", "read_document", "list_documents", "search_documents"}
 	for _, name := range wantTools {
 		if tb.Get(name) == nil {
 			t.Errorf("missing expected tool %q", name)
@@ -420,6 +420,248 @@ func TestSystemPromptCompoundsLibraryAndDocuments(t *testing.T) {
 	if !strings.Contains(sys, "do NOT write or modify production code") && !strings.Contains(sys, "You do NOT write or modify production code") {
 		t.Error("system prompt should forbid code changes")
 	}
+}
+
+func TestLibrarySearchAndSearchDocumentsTools(t *testing.T) {
+	env := newTestEnv(t)
+	p1, err := env.store.SavePaper(&model.Paper{Title: "Speculative Decoding on Home Routers", ArxivID: "2401.10000", Year: 2025, Abstract: "A drafter proposes tokens and the target verifies them."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := env.store.SavePaper(&model.Paper{Title: "Soil Microbiology Handbook", ArxivID: "2401.10001", Abstract: "Nitrogen fixation in legumes."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.AddToLibrary(env.project.ID, p1, "reading", "speculation,drafting"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AddNote(env.project.ID, p1, "Accepted length was 3.2 tokens with a confidence threshold."); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.AddToLibrary(env.project.ID, p2, "inbox", "biology"); err != nil {
+		t.Fatal(err)
+	}
+
+	tb := NewToolbox(env.store, env.research)
+	tc := &ToolContext{Project: env.project}
+	run := func(name, args string) string {
+		t.Helper()
+		res, err := tb.Get(name).Run(tc, json.RawMessage(args))
+		if err != nil {
+			t.Fatalf("%s(%s): %v", name, args, err)
+		}
+		return res.Output
+	}
+
+	// Note-only terms find the paper; unrelated saved papers are not returned.
+	out := run("library_search", `{"query":"accepted length confidence"}`)
+	if !strings.Contains(out, p1) || !strings.Contains(out, "Accepted length was 3.2 tokens") || strings.Contains(out, "Soil Microbiology") {
+		t.Fatalf("library_search note query = %s", out)
+	}
+	if !strings.Contains(out, `"status":"reading"`) || !strings.Contains(out, `"speculation"`) {
+		t.Fatalf("library_search should include status/tags: %s", out)
+	}
+	// Terms spread across both papers: strict AND finds nothing, OR fallback returns both.
+	out = run("library_search", `{"query":"speculative nitrogen"}`)
+	if !strings.Contains(out, "Speculative Decoding") || !strings.Contains(out, "Soil Microbiology") || !strings.Contains(out, `"count":2`) {
+		t.Fatalf("library_search OR fallback = %s", out)
+	}
+	// Limit and filters.
+	out = run("library_search", `{"query":"speculative nitrogen","limit":1}`)
+	if !strings.Contains(out, `"count":1`) {
+		t.Fatalf("library_search limit = %s", out)
+	}
+	out = run("library_search", `{"query":"speculative decoding","status":"used"}`)
+	if !strings.Contains(out, `"count":0`) {
+		t.Fatalf("library_search status filter = %s", out)
+	}
+	out = run("library_search", `{"query":"speculative decoding","tag":"speculation"}`)
+	if !strings.Contains(out, `"count":1`) || !strings.Contains(out, p1) {
+		t.Fatalf("library_search tag filter = %s", out)
+	}
+	// Empty queries and bad statuses are errors, not silent empty results.
+	if _, err := tb.Get("library_search").Run(tc, json.RawMessage(`{"query":"   "}`)); err == nil {
+		t.Error("library_search should reject an empty query")
+	}
+	if _, err := tb.Get("library_search").Run(tc, json.RawMessage(`{"query":"x","status":"bogus"}`)); err == nil {
+		t.Error("library_search should reject an invalid status")
+	}
+
+	// Documents: content search returns a snippet and the document ID.
+	d1 := &model.Document{ProjectID: env.project.ID, Title: "KV Privacy Review", Kind: model.DocKindReview, Content: "# KV Privacy\n\nThe KvTrail classifier infers domains from eviction footprints."}
+	if err := env.store.SaveDocument(d1); err != nil {
+		t.Fatal(err)
+	}
+	d2 := &model.Document{ProjectID: env.project.ID, Title: "Routing Plan", Kind: model.DocKindPlan, Content: "# Plan\n\nRelay capacity and donor shares."}
+	if err := env.store.SaveDocument(d2); err != nil {
+		t.Fatal(err)
+	}
+	out = run("search_documents", `{"query":"KvTrail footprints"}`)
+	if !strings.Contains(out, d1.ID) || !strings.Contains(out, "KV Privacy Review") || !strings.Contains(out, "snippet") || strings.Contains(out, "Routing Plan") {
+		t.Fatalf("search_documents = %s", out)
+	}
+	out = run("search_documents", `{"query":"donor shares relay"}`)
+	if !strings.Contains(out, d2.ID) || strings.Contains(out, d1.ID) {
+		t.Fatalf("search_documents plan = %s", out)
+	}
+	out = run("search_documents", `{"query":"zzzznotpresent"}`)
+	if !strings.Contains(out, `"count":0`) {
+		t.Fatalf("search_documents no match = %s", out)
+	}
+	// Document IDs are not leaked across projects.
+	other, err := env.store.CreateProject(t.TempDir(), "Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tb.Get("search_documents").Run(&ToolContext{Project: other}, json.RawMessage(`{"query":"KvTrail"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Output, `"count":0`) {
+		t.Fatalf("search_documents leaked across projects: %s", res.Output)
+	}
+}
+
+func TestSystemPromptSelectsRelevantMemory(t *testing.T) {
+	env := newTestEnv(t)
+	// The matching paper is the oldest item, so it would fall outside the
+	// recent-items window without full-text selection.
+	matchID, err := env.store.SavePaper(&model.Paper{Title: "Speculative Decoding on Home Routers", ArxivID: "2401.10000", Year: 2025, Abstract: "Draft acceptance on volunteer chains."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.AddToLibrary(env.project.ID, matchID, "reading", "speculation"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AddNote(env.project.ID, matchID, "Acceptance length reaches 3.2 tokens with a confidence head."); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 34; i++ {
+		id, err := env.store.SavePaper(&model.Paper{Title: fmt.Sprintf("Filler Paper %02d", i), ArxivID: fmt.Sprintf("2401.%05d", 20000+i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := env.store.AddToLibrary(env.project.ID, id, "inbox", "filler"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	matchDoc := &model.Document{ProjectID: env.project.ID, Title: "KV Cache Privacy Review", Kind: model.DocKindReview, Content: "# KV Cache Privacy\n\nThe KvTrail classifier infers prompt domains from cache eviction footprints."}
+	if err := env.store.SaveDocument(matchDoc); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 17; i++ {
+		doc := &model.Document{ProjectID: env.project.ID, Title: fmt.Sprintf("Filler Memo %02d", i), Kind: model.DocKindMemo, Content: "# Memo\n\nRoutine notes."}
+		if err := env.store.SaveDocument(doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sess := env.newSession("fake/chat")
+
+	sys := env.runner.buildSystemPromptFor(sess, env.project, "speculative decoding acceptance KvTrail")
+	for _, want := range []string{
+		"Most relevant to the current request",
+		"Speculative Decoding on Home Routers", "arxiv:2401.10000", "Acceptance length reaches 3.2 tokens",
+		"KV Cache Privacy Review", "match: ", "KvTrail",
+	} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("query-relevant prompt missing %q\n%s", want, sys)
+		}
+	}
+	// Budgets: 24 papers (10 relevant + recent fill) and 12 documents; the rest
+	// are summarised with a pointer to the search tools.
+	libSec := sectionBetween(sys, "## Project research library", "## Existing documents")
+	docSec := sectionBetween(sys, "## Existing documents", "## Research sources")
+	if n := countLines(libSec, "- ["); n != 24 {
+		t.Errorf("library section lists %d items, want 24", n)
+	}
+	if n := countLines(docSec, "- ["); n != 12 {
+		t.Errorf("documents section lists %d items, want 12", n)
+	}
+	if !strings.Contains(libSec, "…and 11 more saved papers (use library_search") {
+		t.Errorf("library section should point at library_search for the remaining 11:\n%s", libSec)
+	}
+	if !strings.Contains(docSec, "…and 6 more (use search_documents") {
+		t.Errorf("documents section should point at search_documents for the remaining 6:\n%s", docSec)
+	}
+	if !strings.Contains(libSec, "Recent additions:") || !strings.Contains(docSec, "Other recent documents:") {
+		t.Errorf("relevant section should be followed by recent fill\nlib:\n%s\ndocs:\n%s", libSec, docSec)
+	}
+
+	// A request with no matches falls back to the most recent lists and says so.
+	sys = env.runner.buildSystemPromptFor(sess, env.project, "zzzzunmatchedtopic")
+	libSec = sectionBetween(sys, "## Project research library", "## Existing documents")
+	docSec = sectionBetween(sys, "## Existing documents", "## Research sources")
+	if !strings.Contains(libSec, "No saved papers matched the current request") || !strings.Contains(docSec, "No saved document matched the current request") {
+		t.Errorf("unmatched query should be disclosed\nlib:\n%s\ndocs:\n%s", libSec, docSec)
+	}
+	if n := countLines(libSec, "- ["); n != 30 {
+		t.Errorf("fallback library lists %d items, want 30", n)
+	}
+	if n := countLines(docSec, "- ["); n != 15 {
+		t.Errorf("fallback documents lists %d items, want 15", n)
+	}
+	// With no query at all the plain recent lists are used, with no "no match" note.
+	sys = env.runner.buildSystemPrompt(sess, env.project)
+	if strings.Contains(sys, "No saved papers matched") || strings.Contains(sys, "Most relevant to the current request") {
+		t.Errorf("query-less prompt should be the plain recent view")
+	}
+}
+
+func TestPrepareContextUsesLatestUserQuery(t *testing.T) {
+	env := newTestEnv(t)
+	pid, _ := env.store.SavePaper(&model.Paper{Title: "Speculative Decoding on Home Routers", ArxivID: "2401.10000", Year: 2025})
+	if err := env.store.AddToLibrary(env.project.ID, pid, "reading", "speculation"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 34; i++ {
+		id, _ := env.store.SavePaper(&model.Paper{Title: fmt.Sprintf("Filler Paper %02d", i), ArxivID: fmt.Sprintf("2401.%05d", 20000+i)})
+		if err := env.store.AddToLibrary(env.project.ID, id, "inbox", "filler"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sess := env.newSession("fake/chat")
+	// An earlier user turn gets recorded first; only the latest one drives selection.
+	if err := env.store.AddMessage(&model.Message{SessionID: sess.ID, Role: "user", Content: "Tell me about gardening."}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.AddMessage(&model.Message{SessionID: sess.ID, Role: "assistant", Content: "Sure."}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.AddMessage(&model.Message{SessionID: sess.ID, Role: "user", Content: "Now compare speculative decoding acceptance on home routers."}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := env.runner.prepareContext(context.Background(), sess, env.project, env.prov, "fake/chat", 128000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) == 0 || msgs[0].Role != "system" {
+		t.Fatalf("unexpected context: %+v", msgs)
+	}
+	if !strings.Contains(msgs[0].Content, "Speculative Decoding on Home Routers") || !strings.Contains(msgs[0].Content, "Most relevant to the current request") {
+		t.Errorf("system prompt was not selected from the latest user message")
+	}
+}
+
+func sectionBetween(s, start, end string) string {
+	i := strings.Index(s, start)
+	if i < 0 {
+		return ""
+	}
+	rest := s[i+len(start):]
+	if j := strings.Index(rest, end); j >= 0 {
+		return rest[:j]
+	}
+	return rest
+}
+
+func countLines(s, prefix string) int {
+	n := 0
+	for _, line := range strings.Split(s, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			n++
+		}
+	}
+	return n
 }
 
 func TestValidateAndInterrupt(t *testing.T) {
