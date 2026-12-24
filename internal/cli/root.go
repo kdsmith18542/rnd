@@ -1,0 +1,165 @@
+// Package cli implements the rnd command-line interface: research lookups,
+// project library management, provider diagnostics, the MCP stdio server and
+// the local GUI server.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/spf13/cobra"
+
+	"github.com/keith/rnd/internal/config"
+	"github.com/keith/rnd/internal/events"
+	"github.com/keith/rnd/internal/llm"
+	"github.com/keith/rnd/internal/model"
+	"github.com/keith/rnd/internal/research"
+	"github.com/keith/rnd/internal/store"
+	"github.com/keith/rnd/internal/version"
+)
+
+// Runtime bundles the shared services used by CLI commands.
+type Runtime struct {
+	Cfg      *config.Manager
+	Store    *store.Store
+	Research *research.Service
+	Registry *llm.Registry
+	Hub      *events.Hub
+}
+
+func BuildRuntime() (*Runtime, error) {
+	cfg, err := config.LoadManager()
+	if err != nil {
+		return nil, err
+	}
+	st, err := store.Open(cfg.DBPath())
+	if err != nil {
+		return nil, fmt.Errorf("open database %s: %w", cfg.DBPath(), err)
+	}
+	rs := research.New(cfg, st)
+	return &Runtime{
+		Cfg:      cfg,
+		Store:    st,
+		Research: rs,
+		Registry: llm.NewRegistry(cfg),
+		Hub:      events.NewHub(),
+	}, nil
+}
+
+func (rt *Runtime) Close() {
+	if rt != nil && rt.Store != nil {
+		_ = rt.Store.Close()
+	}
+}
+
+func withRuntime(fn func(rt *Runtime) error) error {
+	rt, err := BuildRuntime()
+	if err != nil {
+		return err
+	}
+	defer rt.Close()
+	return fn(rt)
+}
+
+// signalContext returns a context cancelled on SIGINT/SIGTERM.
+func signalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+func printJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+func splitCSV(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func resolveProject(rt *Runtime, ref string) (*model.Project, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		if id := strings.TrimSpace(rt.Cfg.Get().DefaultProjectID); id != "" {
+			if pr, err := rt.Store.GetProject(id); err == nil {
+				return pr, nil
+			}
+		}
+		wd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		return rt.Store.EnsureProject(wd)
+	}
+	if pr, err := rt.Store.GetProject(ref); err == nil {
+		return pr, nil
+	}
+	if pr, err := rt.Store.GetProjectByPath(ref); err == nil {
+		return pr, nil
+	}
+	return rt.Store.EnsureProject(ref)
+}
+
+// NewRootCmd builds the rnd command tree.
+func NewRootCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:           "rnd",
+		Short:         "R&D workbench: scholarly research tools, library, MCP server and GUI",
+		Long:          "rnd is an R&D workbench for research-driven software projects.\n\nIt queries Semantic Scholar, OpenAlex and arXiv, keeps a persistent per-project\nresearch library with notes, exposes everything as a CLI and MCP server for\ncoding agents, and ships a local GUI where cloud models (OpenCode Go, OpenRouter,\nMiMo Token Plan) act as R&D analysts that write plans, design docs and papers.",
+		Version:       version.Version,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+	root.SetVersionTemplate("rnd {{.Version}}\n")
+	root.AddCommand(
+		newVersionCmd(),
+		newSearchCmd(),
+		newPaperCmd(),
+		newCitationsCmd(),
+		newReferencesCmd(),
+		newRecommendCmd(),
+		newPDFCmd(),
+		newMCPCmd(),
+		newServeCmd(false),
+		newServeCmd(true),
+		newRunCmd(),
+		newProjectCmd(),
+		newLibraryCmd(),
+		newProvidersCmd(),
+		newModelsCmd(),
+		newUsageCmd(),
+		newConfigCmd(),
+	)
+	return root
+}
+
+// Execute runs the CLI and returns the process exit code.
+func Execute() int {
+	root := NewRootCmd()
+	if err := root.Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		return 1
+	}
+	return 0
+}
+
+func newVersionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print the rnd version",
+		Run: func(cmd *cobra.Command, args []string) {
+			fmt.Fprintf(cmd.OutOrStdout(), "rnd %s\n", version.Version)
+		},
+	}
+}

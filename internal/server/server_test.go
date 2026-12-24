@@ -1,0 +1,524 @@
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/keith/rnd/internal/agent"
+	"github.com/keith/rnd/internal/config"
+	"github.com/keith/rnd/internal/events"
+	"github.com/keith/rnd/internal/llm"
+	"github.com/keith/rnd/internal/model"
+	"github.com/keith/rnd/internal/research"
+	"github.com/keith/rnd/internal/store"
+)
+
+const serverArxivFeed = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>http://arxiv.org/abs/2401.00088v1</id>
+    <title>Server Paper</title>
+    <summary>Abstract from the fake arXiv backend.</summary>
+    <published>2024-04-04T00:00:00Z</published>
+    <author><name>Server Author</name></author>
+  </entry>
+</feed>`
+
+type testServer struct {
+	t          *testing.T
+	app        *App
+	ts         *httptest.Server
+	st         *store.Store
+	cfg        *config.Manager
+	projectDir string
+	token      string
+	arxivHits  atomic.Int64
+}
+
+func newTestServer(t *testing.T, mock bool) *testServer {
+	t.Helper()
+	t.Setenv("RND_CONFIG_DIR", t.TempDir())
+	t.Setenv("RND_DATA_DIR", t.TempDir())
+	t.Setenv("RND_ENABLE_MOCK", "")
+	for _, k := range []string{"SEMANTIC_SCHOLAR_API_KEY", "OPENCODE_API_KEY", "OPENROUTER_API_KEY", "MIMO_API_KEY", "RND_DEFAULT_MODEL", "RND_OPENCODE_BASE_URL", "RND_OPENROUTER_BASE_URL", "RND_MIMO_BASE_URL"} {
+		t.Setenv(k, "")
+	}
+	if mock {
+		t.Setenv("RND_ENABLE_MOCK", "1")
+	}
+	cfg, err := config.LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	s := &testServer{t: t, cfg: cfg, st: st, token: "test-token"}
+	arxiv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.arxivHits.Add(1)
+		w.Header().Set("Content-Type", "application/atom+xml")
+		fmt.Fprint(w, serverArxivFeed)
+	}))
+	t.Cleanup(arxiv.Close)
+
+	rs := research.New(cfg, st)
+	rs.ArxivBaseURL = arxiv.URL
+	hub := events.NewHub()
+	reg := llm.NewRegistry(cfg)
+	runner := agent.NewRunner(st, rs, reg, cfg, hub)
+	app := NewApp(cfg, st, rs, reg, hub, runner)
+	app.Token = "test-token"
+	s.app = app
+	s.ts = httptest.NewServer(app.Handler())
+	t.Cleanup(s.ts.Close)
+
+	s.projectDir = filepath.Join(t.TempDir(), "proj")
+	if err := os.MkdirAll(s.projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.projectDir, "README.md"), []byte("# Server Test Project\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func (s *testServer) req(method, path, token string, body any) (int, []byte) {
+	s.t.Helper()
+	var rdr io.Reader
+	if body != nil {
+		if raw, ok := body.([]byte); ok {
+			rdr = bytes.NewReader(raw)
+		} else {
+			b, err := json.Marshal(body)
+			if err != nil {
+				s.t.Fatal(err)
+			}
+			rdr = bytes.NewReader(b)
+		}
+	}
+	req, err := http.NewRequest(method, s.ts.URL+path, rdr)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		s.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw
+}
+
+func (s *testServer) jsonReq(method, path string, body any) (int, map[string]any) {
+	s.t.Helper()
+	code, raw := s.req(method, path, s.token, body)
+	var m map[string]any
+	if len(raw) > 0 && raw[0] == '{' {
+		_ = json.Unmarshal(raw, &m)
+	}
+	return code, m
+}
+
+func (s *testServer) createProject() string {
+	s.t.Helper()
+	code, m := s.jsonReq(http.MethodPost, "/api/projects", map[string]any{"path": s.projectDir, "name": "Server Test Project"})
+	if code != http.StatusCreated {
+		s.t.Fatalf("create project: %d %v", code, m)
+	}
+	return m["project"].(map[string]any)["id"].(string)
+}
+
+func TestAuthTokenAndStatic(t *testing.T) {
+	s := newTestServer(t, false)
+
+	if code, _ := s.req(http.MethodGet, "/api/health", "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("no token: %d", code)
+	}
+	if code, _ := s.req(http.MethodGet, "/api/health", "wrong", nil); code != http.StatusUnauthorized {
+		t.Fatalf("wrong token: %d", code)
+	}
+	code, raw := s.req(http.MethodGet, "/api/health", s.token, nil)
+	if code != http.StatusOK || !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("health: %d %s", code, raw)
+	}
+	if code, _ := s.req(http.MethodGet, "/api/health?token=test-token", "", nil); code != http.StatusOK {
+		t.Fatalf("query token: %d", code)
+	}
+	if code, _ := s.req(http.MethodGet, "/api/does-not-exist", s.token, nil); code != http.StatusNotFound {
+		t.Fatalf("unknown api route: %d", code)
+	}
+
+	// The index page bootstraps the token for the browser UI (no auth needed for static files).
+	code, raw = s.req(http.MethodGet, "/", "", nil)
+	if code != http.StatusOK || !strings.Contains(string(raw), `window.__RND_TOKEN__="test-token"`) {
+		t.Fatalf("index: %d, has token: %v", code, strings.Contains(string(raw), "__RND_TOKEN__"))
+	}
+	if code, _ := s.req(http.MethodGet, "/some/client/route", "", nil); code != http.StatusOK {
+		t.Fatalf("SPA fallback: %d", code)
+	}
+	if code, _ := s.req(http.MethodGet, "/assets/missing.js", "", nil); code != http.StatusNotFound {
+		t.Fatalf("missing asset should 404, got %d", code)
+	}
+}
+
+func TestConfigRoundTripAndMasking(t *testing.T) {
+	s := newTestServer(t, false)
+
+	code, raw := s.req(http.MethodPut, "/api/config", s.token, map[string]any{
+		"semantic_scholar_api_key": "s2-secret-123456",
+		"opencode_api_key":         "oc-secret-abcdef",
+		"openalex_email":           "researcher@example.org",
+		"mimo_base_url":            "https://token-plan-ams.xiaomimimo.com/v1/",
+		"mimo_models":              []string{"mimo-v2.6-pro", " custom-model ", "", "custom-model"},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("put config: %d %s", code, raw)
+	}
+	body := string(raw)
+	if strings.Contains(body, "s2-secret-123456") || strings.Contains(body, "oc-secret-abcdef") {
+		t.Fatalf("secret leaked in config response: %s", body)
+	}
+	var cfg map[string]any
+	_ = json.Unmarshal(raw, &cfg)
+	if cfg["semantic_scholar_api_key_set"] != true || cfg["opencode_api_key_set"] != true || cfg["openrouter_api_key_set"] != false || cfg["mimo_api_key_set"] != false {
+		t.Fatalf("key flags wrong: %v", cfg)
+	}
+	if cfg["semantic_scholar_api_key_hint"] != "••••3456" || cfg["opencode_api_key_hint"] != "••••cdef" {
+		t.Fatalf("hints wrong: %v / %v", cfg["semantic_scholar_api_key_hint"], cfg["opencode_api_key_hint"])
+	}
+	if cfg["mimo_base_url"] != "https://token-plan-ams.xiaomimimo.com/v1" {
+		t.Fatalf("mimo base url = %v", cfg["mimo_base_url"])
+	}
+	if got := cfg["mimo_models"].([]any); len(got) != 2 || got[1] != "custom-model" {
+		t.Fatalf("mimo models = %v", got)
+	}
+	// GET returns the same public view.
+	code, raw = s.req(http.MethodGet, "/api/config", s.token, nil)
+	if code != http.StatusOK || strings.Contains(string(raw), "secret-") || !strings.Contains(string(raw), `"opencode_api_key_set":true`) {
+		t.Fatalf("get config: %d %s", code, raw)
+	}
+	// Config file on disk is private and contains the stored values.
+	info, err := os.Stat(s.cfg.ConfigPath())
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("config file mode: %v, %v", info, err)
+	}
+	disk, _ := os.ReadFile(s.cfg.ConfigPath())
+	if !strings.Contains(string(disk), "oc-secret-abcdef") || !strings.Contains(string(disk), "researcher@example.org") {
+		t.Fatalf("config file content wrong: %s", disk)
+	}
+
+	// Providers reflect the configured key without leaking it.
+	code, raw = s.req(http.MethodGet, "/api/providers", s.token, nil)
+	if code != http.StatusOK || strings.Contains(string(raw), "oc-secret") || !strings.Contains(string(raw), `"id":"opencode-go"`) {
+		t.Fatalf("providers: %d %s", code, raw)
+	}
+	var prov struct {
+		Providers []model.ProviderStatus `json:"providers"`
+	}
+	_ = json.Unmarshal(raw, &prov)
+	byID := map[string]model.ProviderStatus{}
+	for _, p := range prov.Providers {
+		byID[p.ID] = p
+	}
+	if !byID["opencode-go"].Configured || byID["openrouter"].Configured || byID["mimo"].Configured || byID["opencode-go"].BaseURL == "" {
+		t.Fatalf("provider statuses = %+v", prov.Providers)
+	}
+
+	// Clearing a key works and invalid bodies are rejected.
+	code, raw = s.req(http.MethodPut, "/api/config", s.token, map[string]any{"opencode_api_key": ""})
+	if code != http.StatusOK || !strings.Contains(string(raw), `"opencode_api_key_set":false`) {
+		t.Fatalf("clear key: %d %s", code, raw)
+	}
+	if code, _ := s.req(http.MethodPut, "/api/config", s.token, []byte("{not json")); code != http.StatusBadRequest {
+		t.Fatalf("invalid JSON should be 400, got %d", code)
+	}
+}
+
+func TestProjectsLifecycle(t *testing.T) {
+	s := newTestServer(t, false)
+
+	if code, _ := s.jsonReq(http.MethodPost, "/api/projects", map[string]any{"path": "/definitely/not/a/real/path/xyz"}); code != http.StatusBadRequest {
+		t.Fatalf("bad path code = %d", code)
+	}
+	id := s.createProject()
+	if code, _ := s.jsonReq(http.MethodPost, "/api/projects", map[string]any{"path": s.projectDir}); code != http.StatusConflict {
+		t.Fatalf("duplicate project code = %d", code)
+	}
+	code, m := s.jsonReq(http.MethodGet, "/api/projects", nil)
+	if code != http.StatusOK || len(m["projects"].([]any)) != 1 {
+		t.Fatalf("projects list: %d %v", code, m)
+	}
+	code, m = s.jsonReq(http.MethodPatch, "/api/projects/"+id, map[string]any{"name": "Renamed", "default_model": "opencode-go/kimi-k3"})
+	if code != http.StatusOK || m["project"].(map[string]any)["name"] != "Renamed" || m["project"].(map[string]any)["default_model"] != "opencode-go/kimi-k3" {
+		t.Fatalf("patch project: %d %v", code, m)
+	}
+	if code, _ := s.jsonReq(http.MethodPatch, "/api/projects/"+id, map[string]any{"default_model": "not-a-model"}); code != http.StatusBadRequest {
+		t.Fatalf("bad default_model code = %d", code)
+	}
+	if code, _ := s.jsonReq(http.MethodPatch, "/api/projects/prj_missing", map[string]any{"name": "x"}); code != http.StatusNotFound {
+		t.Fatalf("missing project patch code = %d", code)
+	}
+	if code, _ := s.jsonReq(http.MethodGet, "/api/projects/prj_missing/library", nil); code != http.StatusNotFound {
+		t.Fatalf("missing project library code = %d", code)
+	}
+	code, m = s.jsonReq(http.MethodGet, "/api/projects/"+id+"/git", nil)
+	if code != http.StatusOK {
+		t.Fatalf("git endpoint: %d", code)
+	}
+	if _, ok := m["is_git"]; !ok {
+		t.Fatalf("git endpoint missing is_git: %v", m)
+	}
+	if code, _ := s.jsonReq(http.MethodDelete, "/api/projects/"+id, nil); code != http.StatusOK {
+		t.Fatalf("delete project code = %d", code)
+	}
+	_, m = s.jsonReq(http.MethodGet, "/api/projects", nil)
+	if len(m["projects"].([]any)) != 0 {
+		t.Fatalf("project not deleted: %v", m)
+	}
+}
+
+func TestResearchLibraryAndDocumentsFlow(t *testing.T) {
+	s := newTestServer(t, false)
+	pid := s.createProject()
+
+	code, res := s.jsonReq(http.MethodGet, "/api/research/search?q=server%20topic&sources=arxiv&limit=3", nil)
+	if code != http.StatusOK {
+		t.Fatalf("search: %d %v", code, res)
+	}
+	papers := res["papers"].([]any)
+	if len(papers) != 1 || papers[0].(map[string]any)["id"] != "arxiv:2401.00088" || s.arxivHits.Load() == 0 {
+		t.Fatalf("search papers = %v", papers)
+	}
+	code, res = s.jsonReq(http.MethodGet, "/api/research/paper?ref=arxiv:2401.00088", nil)
+	if code != http.StatusOK || res["paper"].(map[string]any)["title"] != "Server Paper" {
+		t.Fatalf("paper: %d %v", code, res)
+	}
+	if code, _ := s.jsonReq(http.MethodGet, "/api/research/search?q=", nil); code != http.StatusBadRequest {
+		t.Fatalf("empty query code = %d", code)
+	}
+
+	// Library add / notes / update / remove.
+	code, res = s.jsonReq(http.MethodPost, "/api/projects/"+pid+"/library", map[string]any{
+		"ref": "arxiv:2401.00088", "status": "reading", "tags": []string{"rag", "mcp"}, "note": "first note",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("library add: %d %v", code, res)
+	}
+	item := res["item"].(map[string]any)
+	if item["status"] != "reading" || len(item["notes"].([]any)) != 1 {
+		t.Fatalf("library item = %v", item)
+	}
+	if code, _ := s.jsonReq(http.MethodPost, "/api/projects/"+pid+"/library", map[string]any{"ref": "arxiv:2401.00088", "status": "bogus"}); code != http.StatusBadRequest {
+		t.Fatalf("invalid status code = %d", code)
+	}
+	code, res = s.jsonReq(http.MethodPatch, "/api/projects/"+pid+"/library", map[string]any{"paper_id": "arxiv:2401.00088", "status": "used", "tags": []string{}})
+	if code != http.StatusOK {
+		t.Fatalf("library patch: %d %v", code, res)
+	}
+	item = res["item"].(map[string]any)
+	if item["status"] != "used" || item["tags"] != nil && len(item["tags"].([]any)) != 0 {
+		t.Fatalf("patched item = %v", item)
+	}
+	if code, _ := s.jsonReq(http.MethodPost, "/api/projects/"+pid+"/library/notes", map[string]any{"paper_id": "arxiv:2401.00088", "body": "second note"}); code != http.StatusOK {
+		t.Fatalf("add note code = %d", code)
+	}
+	_, res = s.jsonReq(http.MethodGet, "/api/projects/"+pid+"/library", nil)
+	items := res["items"].([]any)
+	if len(items) != 1 || len(items[0].(map[string]any)["notes"].([]any)) != 2 {
+		t.Fatalf("library list = %v", res)
+	}
+	if code, _ := s.jsonReq(http.MethodDelete, "/api/projects/"+pid+"/library?paper_id=arxiv:2401.00088", nil); code != http.StatusOK {
+		t.Fatalf("library remove code = %d", code)
+	}
+	_, res = s.jsonReq(http.MethodGet, "/api/projects/"+pid+"/library", nil)
+	if len(res["items"].([]any)) != 0 {
+		t.Fatalf("library not empty: %v", res)
+	}
+
+	// Documents: create via the store (the analyst tool does this), list, read, export, download, delete.
+	doc := &model.Document{ProjectID: pid, Title: "Server Plan", Kind: model.DocKindPlan, Content: "# Server Plan\n\nExport me."}
+	if err := s.st.SaveDocument(doc); err != nil {
+		t.Fatal(err)
+	}
+	code, res = s.jsonReq(http.MethodGet, "/api/projects/"+pid+"/documents", nil)
+	if code != http.StatusOK || len(res["documents"].([]any)) != 1 {
+		t.Fatalf("documents list: %d %v", code, res)
+	}
+	code, res = s.jsonReq(http.MethodGet, "/api/documents/"+doc.ID, nil)
+	if code != http.StatusOK || !strings.Contains(res["document"].(map[string]any)["content"].(string), "Export me.") {
+		t.Fatalf("document get: %d %v", code, res)
+	}
+	code, res = s.jsonReq(http.MethodPost, "/api/documents/"+doc.ID+"/export", nil)
+	if code != http.StatusOK {
+		t.Fatalf("export: %d %v", code, res)
+	}
+	exported := res["path"].(string)
+	wantPath := filepath.Join(s.projectDir, "rnd-docs", "server-plan.md")
+	if exported != wantPath {
+		t.Fatalf("export path = %q, want %q", exported, wantPath)
+	}
+	raw, err := os.ReadFile(exported)
+	if err != nil || string(raw) != doc.Content {
+		t.Fatalf("exported file = %q, %v", raw, err)
+	}
+	// Download works with a query token (used by plain links in the browser).
+	code, raw = s.req(http.MethodGet, "/api/documents/"+doc.ID+"/download?token="+s.token, "", nil)
+	if code != http.StatusOK || string(raw) != doc.Content {
+		t.Fatalf("download: %d %q", code, raw)
+	}
+	code, _ = s.jsonReq(http.MethodDelete, "/api/documents/"+doc.ID, nil)
+	if code != http.StatusOK {
+		t.Fatalf("delete doc code = %d", code)
+	}
+	if code, _ := s.jsonReq(http.MethodGet, "/api/documents/"+doc.ID, nil); code != http.StatusNotFound {
+		t.Fatalf("deleted doc code = %d", code)
+	}
+}
+
+func TestSessionsMockAgentFlow(t *testing.T) {
+	s := newTestServer(t, true)
+	pid := s.createProject()
+
+	// Models list includes the offline mock provider.
+	code, raw := s.req(http.MethodGet, "/api/models", s.token, nil)
+	if code != http.StatusOK || !strings.Contains(string(raw), `"ref":"mock/analyst"`) {
+		t.Fatalf("models: %d %s", code, raw)
+	}
+	code, raw = s.req(http.MethodGet, "/api/usage", s.token, nil)
+	if code != http.StatusOK || !strings.Contains(string(raw), `"provider":"mock"`) {
+		t.Fatalf("usage: %d %s", code, raw)
+	}
+
+	// Unconfigured explicit model is rejected; defaults are validated for format only.
+	if code, _ := s.jsonReq(http.MethodPost, "/api/projects/"+pid+"/sessions", map[string]any{"model": "openrouter/vendor/model"}); code != http.StatusBadRequest {
+		t.Fatalf("unconfigured model create code = %d", code)
+	}
+	code, res := s.jsonReq(http.MethodPost, "/api/projects/"+pid+"/sessions", map[string]any{"model": "mock/analyst"})
+	if code != http.StatusCreated {
+		t.Fatalf("create session: %d %v", code, res)
+	}
+	sid := res["session"].(map[string]any)["id"].(string)
+
+	if code, _ := s.jsonReq(http.MethodPost, "/api/sessions/"+sid+"/prompt", map[string]any{"text": "   "}); code != http.StatusBadRequest {
+		t.Fatalf("empty prompt code = %d", code)
+	}
+	if code, _ := s.jsonReq(http.MethodPost, "/api/sessions/ses_missing/prompt", map[string]any{"text": "hi"}); code != http.StatusNotFound {
+		t.Fatalf("missing session prompt code = %d", code)
+	}
+	code, res = s.jsonReq(http.MethodPost, "/api/sessions/"+sid+"/prompt", map[string]any{"text": "draft a plan document for retrieval"})
+	if code != http.StatusAccepted {
+		t.Fatalf("prompt: %d %v", code, res)
+	}
+
+	// Poll until the mock analyst has completed both steps.
+	var detail map[string]any
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		_, detail = s.jsonReq(http.MethodGet, "/api/sessions/"+sid, nil)
+		msgs, _ := detail["messages"].([]any)
+		if len(msgs) >= 4 {
+			last := msgs[len(msgs)-1].(map[string]any)
+			if last["role"] == "assistant" && strings.Contains(fmt.Sprint(last["content"]), "drafted the document") {
+				break
+			}
+		}
+		if running, _ := detail["session"].(map[string]any)["running"].(bool); !running && len(msgs) >= 2 {
+			// Give the hub/state a brief moment, then re-check once more below.
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	msgs, _ := detail["messages"].([]any)
+	roles := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		roles = append(roles, m.(map[string]any)["role"].(string))
+	}
+	if strings.Join(roles, ",") != "user,assistant,tool,assistant" {
+		t.Fatalf("message roles = %v", roles)
+	}
+	if detail["session"].(map[string]any)["title"] != "draft a plan document for retrieval" {
+		t.Fatalf("session title = %v", detail["session"].(map[string]any)["title"])
+	}
+
+	_, res = s.jsonReq(http.MethodGet, "/api/projects/"+pid+"/documents", nil)
+	docs := res["documents"].([]any)
+	if len(docs) != 1 || docs[0].(map[string]any)["kind"] != "plan" {
+		t.Fatalf("documents after run = %v", res)
+	}
+
+	// Rename + model switch (idle).
+	code, res = s.jsonReq(http.MethodPatch, "/api/sessions/"+sid, map[string]any{"title": "Renamed", "model": "mock/echo"})
+	if code != http.StatusOK || res["session"].(map[string]any)["title"] != "Renamed" || res["session"].(map[string]any)["model"] != "mock/echo" {
+		t.Fatalf("patch session: %d %v", code, res)
+	}
+	if code, _ := s.jsonReq(http.MethodPatch, "/api/sessions/"+sid, map[string]any{"model": "openrouter/vendor/model"}); code != http.StatusBadRequest {
+		t.Fatalf("patch to unconfigured model code = %d", code)
+	}
+	_, res = s.jsonReq(http.MethodGet, "/api/projects/"+pid+"/sessions", nil)
+	if len(res["sessions"].([]any)) != 1 {
+		t.Fatalf("sessions list = %v", res)
+	}
+	if code, _ := s.jsonReq(http.MethodPost, "/api/sessions/"+sid+"/interrupt", nil); code != http.StatusOK {
+		t.Fatalf("interrupt idle code = %d", code)
+	}
+	if code, _ := s.jsonReq(http.MethodDelete, "/api/sessions/"+sid, nil); code != http.StatusOK {
+		t.Fatalf("delete session code = %d", code)
+	}
+	if code, _ := s.jsonReq(http.MethodGet, "/api/sessions/"+sid, nil); code != http.StatusNotFound {
+		t.Fatalf("deleted session get code = %d", code)
+	}
+}
+
+func TestSSEEventStream(t *testing.T) {
+	s := newTestServer(t, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.ts.URL+"/api/events?token="+s.token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("sse response: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	gotHello := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "data: ") && strings.Contains(line, `"type":"hello"`) {
+			gotHello = true
+			break
+		}
+	}
+	if !gotHello {
+		t.Fatalf("did not receive hello event (err=%v)", scanner.Err())
+	}
+	// Unauthenticated SSE is rejected.
+	if code, _ := s.req(http.MethodGet, "/api/events", "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("unauth SSE code = %d", code)
+	}
+}

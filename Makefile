@@ -1,0 +1,38 @@
+SHELL := /bin/bash
+BIN := bin/rnd
+VERSION ?= 0.1.0
+LDFLAGS := -s -w -X github.com/keith/rnd/internal/version.Version=$(VERSION)
+
+.PHONY: build build-ui build-go build-dev test vet fmt clean install
+
+## build: production Linux binary with the web UI embedded (bin/rnd)
+build: build-ui build-go
+
+## build-ui: install frontend deps and build the bundle into internal/webui/dist
+build-ui:
+	cd web && npm ci --no-audit --no-fund
+	cd web && npm run build
+
+## build-go: static Linux binary with the embedded UI (requires build-ui first)
+build-go:
+	CGO_ENABLED=0 GOOS=linux go build -tags release -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/rnd
+
+## build-dev: smaller build for CLI/API work; serves a placeholder page instead of the UI
+build-dev:
+	CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/rnd
+
+test:
+	go test ./...
+
+vet:
+	go vet ./...
+
+fmt:
+	gofmt -w ./cmd ./internal
+
+clean:
+	rm -rf bin internal/webui/dist
+
+## install: build and copy the binary to ~/.local/bin/rnd
+install: build
+	install -Dm755 $(BIN) $(HOME)/.local/bin/rnd
