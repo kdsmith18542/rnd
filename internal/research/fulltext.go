@@ -1,0 +1,256 @@
+package research
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/keith/rnd/internal/model"
+)
+
+type FullTextResult struct {
+	PaperID  string `json:"paper_id"`
+	Title    string `json:"title,omitempty"`
+	PDFURL   string `json:"pdf_url,omitempty"`
+	PDFPath  string `json:"pdf_path,omitempty"`
+	TextPath string `json:"text_path,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Chars    int    `json:"chars"`
+}
+
+func safeFileStem(id string) string {
+	var b strings.Builder
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	s := strings.Trim(b.String(), "_")
+	if len(s) > 60 {
+		s = s[:60]
+	}
+	if s == "" {
+		s = "paper"
+	}
+	return s + "_" + sha1hex(id)[:8]
+}
+
+// resolvePDFURL finds the best open-access PDF URL for a paper.
+func (s *Service) resolvePDFURL(ctx context.Context, p *model.Paper, fresh bool) (string, error) {
+	if p.PDFURL != "" {
+		return p.PDFURL, nil
+	}
+	cfg := s.cfg.Get()
+	if p.ArxivID != "" {
+		return "https://arxiv.org/pdf/" + p.ArxivID, nil
+	}
+	if p.DOI != "" {
+		if oa, err := s.openalexLookup(ctx, "doi:"+p.DOI, fresh); err == nil && oa != nil {
+			if oa.PDFURL != "" {
+				model.MergeInto(p, oa)
+				_, _ = s.store.SavePaper(p)
+				return p.PDFURL, nil
+			}
+		}
+		// Unpaywall fallback (needs an email).
+		if email := strings.TrimSpace(cfg.OpenAlexEmail); email != "" {
+			u := "https://api.unpaywall.org/v2/" + url.PathEscape(p.DOI) + "?email=" + url.QueryEscape(email)
+			raw, err := s.getCached(ctx, "unpaywall", u, nil, "unpaywall:"+sha1hex(p.DOI), 7*24*time.Hour, fresh)
+			if err == nil {
+				var resp struct {
+					BestOA *struct {
+						URLForPDF string `json:"url_for_pdf"`
+						URL       string `json:"url"`
+					} `json:"best_oa_location"`
+				}
+				if json.Unmarshal(raw, &resp) == nil && resp.BestOA != nil {
+					if resp.BestOA.URLForPDF != "" {
+						return resp.BestOA.URLForPDF, nil
+					}
+					if strings.HasSuffix(strings.ToLower(resp.BestOA.URL), ".pdf") {
+						return resp.BestOA.URL, nil
+					}
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("no open-access PDF URL found for %s", p.ID)
+}
+
+func (s *Service) downloadPDF(ctx context.Context, pdfURL, dest string) error {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", pdfURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept", "application/pdf,*/*;q=0.8")
+	resp, err := s.dl.Do(req)
+	if err != nil {
+		return fmt.Errorf("download PDF: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("download PDF: HTTP %d from %s (%s)", resp.StatusCode, pdfURL, truncate(extractErrorMessage(string(snippet)), 160))
+	}
+	tmp := dest + ".tmp"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	const maxPDF = 80 << 20
+	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, maxPDF+1))
+	closeErr := f.Close()
+	if copyErr != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("download PDF: %w", copyErr)
+	}
+	if closeErr != nil {
+		os.Remove(tmp)
+		return closeErr
+	}
+	if n > maxPDF {
+		os.Remove(tmp)
+		return fmt.Errorf("PDF is larger than 80 MB; not downloading")
+	}
+	if n < 5 {
+		os.Remove(tmp)
+		return fmt.Errorf("downloaded file is empty (is the URL a landing page instead of a PDF?)")
+	}
+	head := make([]byte, 5)
+	if fh, err := os.Open(tmp); err == nil {
+		_, _ = fh.Read(head)
+		fh.Close()
+	}
+	if string(head) != "%PDF-" {
+		os.Remove(tmp)
+		ct := resp.Header.Get("Content-Type")
+		return fmt.Errorf("URL did not return a PDF (content-type %q): %s", ct, pdfURL)
+	}
+	return os.Rename(tmp, dest)
+}
+
+func extractPDFText(ctx context.Context, pdfPath, txtPath string) error {
+	bin, err := exec.LookPath("pdftotext")
+	if err != nil {
+		return errors.New("pdftotext not found: install poppler-utils (e.g. `sudo apt install poppler-utils`) to extract PDF text")
+	}
+	tmp := txtPath + ".tmp"
+	defer os.Remove(tmp)
+	cmd := exec.CommandContext(ctx, bin, "-layout", pdfPath, tmp)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("pdftotext failed: %v (%s)", err, truncate(strings.TrimSpace(string(out)), 300))
+	}
+	if err := os.Rename(tmp, txtPath); err != nil {
+		return err
+	}
+	return nil
+}
+
+// FullText downloads the open-access PDF (cached on disk) and extracts its text.
+func (s *Service) FullText(ctx context.Context, ref string, fresh bool) (*FullTextResult, error) {
+	p, err := s.GetPaper(ctx, ref, fresh)
+	if err != nil {
+		return nil, err
+	}
+	dataDir := s.cfg.DataDir()
+	stem := safeFileStem(p.ID)
+	pdfPath := filepath.Join(dataDir, "pdfs", stem+".pdf")
+	txtPath := filepath.Join(dataDir, "fulltext", stem+".txt")
+
+	if !fresh {
+		if raw, err := os.ReadFile(txtPath); err == nil && len(raw) > 0 {
+			text := string(raw)
+			return &FullTextResult{PaperID: p.ID, Title: p.Title, PDFURL: p.PDFURL, PDFPath: pdfPath, TextPath: txtPath, Text: text, Chars: len(text)}, nil
+		}
+	}
+
+	pdfURL, err := s.resolvePDFURL(ctx, p, fresh)
+	if err != nil {
+		return nil, err
+	}
+	if !fresh {
+		if st, err := os.Stat(pdfPath); err != nil || st.Size() < 16 {
+			if err := s.downloadPDF(ctx, pdfURL, pdfPath); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if err := s.downloadPDF(ctx, pdfURL, pdfPath); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(txtPath), 0o700); err != nil {
+		return nil, err
+	}
+	if err := extractPDFText(ctx, pdfPath, txtPath); err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(txtPath)
+	if err != nil {
+		return nil, err
+	}
+	text := string(raw)
+	return &FullTextResult{PaperID: p.ID, Title: p.Title, PDFURL: pdfURL, PDFPath: pdfPath, TextPath: txtPath, Text: text, Chars: len(text)}, nil
+}
+
+// DownloadPDF downloads the open-access PDF and returns its local path.
+// If out is non-empty the PDF is copied there.
+func (s *Service) DownloadPDF(ctx context.Context, ref, out string, fresh bool) (string, *model.Paper, error) {
+	p, err := s.GetPaper(ctx, ref, fresh)
+	if err != nil {
+		return "", nil, err
+	}
+	pdfURL, err := s.resolvePDFURL(ctx, p, fresh)
+	if err != nil {
+		return "", p, err
+	}
+	dataDir := s.cfg.DataDir()
+	stem := safeFileStem(p.ID)
+	pdfPath := filepath.Join(dataDir, "pdfs", stem+".pdf")
+	if fresh {
+		_ = os.Remove(pdfPath)
+	}
+	if st, err := os.Stat(pdfPath); err != nil || st.Size() < 16 {
+		if err := s.downloadPDF(ctx, pdfURL, pdfPath); err != nil {
+			return "", p, err
+		}
+	}
+	p.PDFURL = pdfURL
+	if strings.TrimSpace(out) != "" {
+		dest := out
+		if st, err := os.Stat(dest); err == nil && st.IsDir() {
+			dest = filepath.Join(dest, filepath.Base(pdfPath))
+		} else if strings.HasSuffix(strings.ToLower(dest), string(os.PathSeparator)) {
+			dest = filepath.Join(dest, filepath.Base(pdfPath))
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return "", p, err
+		}
+		raw, err := os.ReadFile(pdfPath)
+		if err != nil {
+			return "", p, err
+		}
+		if err := os.WriteFile(dest, raw, 0o644); err != nil {
+			return "", p, err
+		}
+		return dest, p, nil
+	}
+	return pdfPath, p, nil
+}

@@ -1,0 +1,350 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+)
+
+const (
+	DefaultOpenCodeBaseURL   = "https://opencode.ai/inference/go/v1"
+	DefaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
+	DefaultMimoBaseURL       = "https://token-plan-sgp.xiaomimimo.com/v1"
+	DefaultMaxSteps          = 40
+)
+
+// Config is the on-disk configuration. The effective config additionally has
+// environment overrides applied (see Manager).
+type Config struct {
+	S2APIKey          string              `json:"semantic_scholar_api_key,omitempty"`
+	OpenAlexEmail     string              `json:"openalex_email,omitempty"`
+	OpenCodeAPIKey    string              `json:"opencode_api_key,omitempty"`
+	OpenRouterAPIKey  string              `json:"openrouter_api_key,omitempty"`
+	MimoAPIKey        string              `json:"mimo_api_key,omitempty"`
+	MimoBaseURL       string              `json:"mimo_base_url,omitempty"`
+	MimoModels        []string            `json:"mimo_models,omitempty"`
+	OpenCodeBaseURL   string              `json:"opencode_base_url,omitempty"`
+	OpenRouterBaseURL string              `json:"openrouter_base_url,omitempty"`
+	ExtraModels       map[string][]string `json:"extra_models,omitempty"`
+	DefaultModel      string              `json:"default_model,omitempty"`
+	DefaultProjectID  string              `json:"default_project_id,omitempty"`
+	MaxSteps          int                 `json:"max_steps,omitempty"`
+	EnableMock        bool                `json:"enable_mock,omitempty"`
+}
+
+func (c *Config) applyDefaults() {
+	if c.MimoBaseURL == "" {
+		c.MimoBaseURL = DefaultMimoBaseURL
+	}
+	if c.OpenCodeBaseURL == "" {
+		c.OpenCodeBaseURL = DefaultOpenCodeBaseURL
+	}
+	if c.OpenRouterBaseURL == "" {
+		c.OpenRouterBaseURL = DefaultOpenRouterBaseURL
+	}
+	if c.MaxSteps <= 0 {
+		c.MaxSteps = DefaultMaxSteps
+	}
+}
+
+func (c Config) clone() Config {
+	out := c
+	if c.MimoModels != nil {
+		out.MimoModels = append([]string(nil), c.MimoModels...)
+	}
+	if c.ExtraModels != nil {
+		out.ExtraModels = make(map[string][]string, len(c.ExtraModels))
+		for k, v := range c.ExtraModels {
+			out.ExtraModels[k] = append([]string(nil), v...)
+		}
+	}
+	return out
+}
+
+func applyEnv(c *Config) {
+	set := func(dst *string, envs ...string) {
+		for _, e := range envs {
+			if v := strings.TrimSpace(os.Getenv(e)); v != "" {
+				*dst = v
+				return
+			}
+		}
+	}
+	set(&c.S2APIKey, "RND_S2_API_KEY", "SEMANTIC_SCHOLAR_API_KEY")
+	set(&c.OpenAlexEmail, "RND_OPENALEX_EMAIL")
+	set(&c.OpenCodeAPIKey, "OPENCODE_API_KEY")
+	set(&c.OpenRouterAPIKey, "OPENROUTER_API_KEY")
+	set(&c.MimoAPIKey, "MIMO_API_KEY")
+	set(&c.MimoBaseURL, "RND_MIMO_BASE_URL")
+	set(&c.OpenCodeBaseURL, "RND_OPENCODE_BASE_URL")
+	set(&c.OpenRouterBaseURL, "RND_OPENROUTER_BASE_URL")
+	set(&c.DefaultModel, "RND_DEFAULT_MODEL")
+	if v := strings.TrimSpace(os.Getenv("RND_ENABLE_MOCK")); v == "1" || strings.EqualFold(v, "true") {
+		c.EnableMock = true
+	}
+}
+
+// UserConfigDir returns the rnd config directory.
+func UserConfigDir() string {
+	if v := strings.TrimSpace(os.Getenv("RND_CONFIG_DIR")); v != "" {
+		return v
+	}
+	if d, err := os.UserConfigDir(); err == nil && d != "" {
+		return filepath.Join(d, "rnd")
+	}
+	return filepath.Join(homeDir(), ".config", "rnd")
+}
+
+// UserDataDir returns the rnd data directory (DB, PDFs, extracted text).
+func UserDataDir() string {
+	if v := strings.TrimSpace(os.Getenv("RND_DATA_DIR")); v != "" {
+		return v
+	}
+	if runtime.GOOS == "windows" {
+		if d := os.Getenv("LOCALAPPDATA"); d != "" {
+			return filepath.Join(d, "rnd")
+		}
+	}
+	if d := os.Getenv("XDG_DATA_HOME"); d != "" {
+		return filepath.Join(d, "rnd")
+	}
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(homeDir(), "Library", "Application Support", "rnd")
+	}
+	return filepath.Join(homeDir(), ".local", "share", "rnd")
+}
+
+func homeDir() string {
+	if h, err := os.UserHomeDir(); err == nil {
+		return h
+	}
+	return "."
+}
+
+// Manager loads, saves and hands out snapshots of configuration.
+// Environment overrides are never written back to the config file.
+type Manager struct {
+	mu      sync.RWMutex
+	fileCfg Config
+	eff     Config
+	cfgPath string
+	dataDir string
+	dbPath  string
+}
+
+func LoadManager() (*Manager, error) {
+	cfgDir := UserConfigDir()
+	dataDir := UserDataDir()
+	cfgPath := filepath.Join(cfgDir, "config.json")
+	if v := strings.TrimSpace(os.Getenv("RND_CONFIG")); v != "" {
+		cfgPath = v
+	}
+	dbPath := filepath.Join(dataDir, "rnd.db")
+	if v := strings.TrimSpace(os.Getenv("RND_DB")); v != "" {
+		dbPath = v
+	}
+	m := &Manager{cfgPath: cfgPath, dataDir: dataDir, dbPath: dbPath}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read config %s: %w", cfgPath, err)
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &m.fileCfg); err != nil {
+			return nil, fmt.Errorf("parse config %s: %w", cfgPath, err)
+		}
+	}
+	m.fileCfg.applyDefaults()
+	m.recompute()
+	return m, nil
+}
+
+func (m *Manager) recompute() {
+	eff := m.fileCfg.clone()
+	applyEnv(&eff)
+	eff.applyDefaults()
+	m.eff = eff
+}
+
+// Get returns a snapshot of the effective configuration.
+func (m *Manager) Get() Config {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.eff.clone()
+}
+
+// Update mutates the on-disk config via fn, saves it, and refreshes effective values.
+func (m *Manager) Update(fn func(*Config) error) (Config, error) {
+	m.mu.Lock()
+	next := m.fileCfg.clone()
+	if err := fn(&next); err != nil {
+		m.mu.Unlock()
+		return Config{}, err
+	}
+	next.applyDefaults()
+	if err := writePrivateJSON(m.cfgPath, &next); err != nil {
+		m.mu.Unlock()
+		return Config{}, err
+	}
+	m.fileCfg = next
+	m.recompute()
+	eff := m.eff.clone()
+	m.mu.Unlock()
+	return eff, nil
+}
+
+func writePrivateJSON(path string, v any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func (m *Manager) ConfigPath() string { return m.cfgPath }
+func (m *Manager) DataDir() string    { return m.dataDir }
+func (m *Manager) DBPath() string     { return m.dbPath }
+
+// MaskSecret returns a display-safe hint for a secret.
+func MaskSecret(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if len(s) <= 8 {
+		return "••••"
+	}
+	return "••••" + s[len(s)-4:]
+}
+
+// ValidConfigKeys lists keys accepted by `rnd config set/get`.
+var ValidConfigKeys = []string{
+	"semantic_scholar_api_key",
+	"openalex_email",
+	"opencode_api_key",
+	"openrouter_api_key",
+	"mimo_api_key",
+	"mimo_base_url",
+	"mimo_models",
+	"opencode_base_url",
+	"openrouter_base_url",
+	"default_model",
+	"default_project_id",
+	"max_steps",
+	"enable_mock",
+}
+
+var secretKeys = map[string]bool{
+	"semantic_scholar_api_key": true,
+	"opencode_api_key":         true,
+	"openrouter_api_key":       true,
+	"mimo_api_key":             true,
+}
+
+// IsSecretKey reports whether a config key holds a secret.
+func IsSecretKey(k string) bool { return secretKeys[k] }
+
+// SetKey sets a single config value from its string form. It is used by the CLI.
+func SetKey(c *Config, key, value string) error {
+	key = strings.TrimSpace(key)
+	value = strings.TrimSpace(value)
+	switch key {
+	case "semantic_scholar_api_key":
+		c.S2APIKey = value
+	case "openalex_email":
+		c.OpenAlexEmail = value
+	case "opencode_api_key":
+		c.OpenCodeAPIKey = value
+	case "openrouter_api_key":
+		c.OpenRouterAPIKey = value
+	case "mimo_api_key":
+		c.MimoAPIKey = value
+	case "mimo_base_url":
+		c.MimoBaseURL = value
+	case "opencode_base_url":
+		c.OpenCodeBaseURL = value
+	case "openrouter_base_url":
+		c.OpenRouterBaseURL = value
+	case "mimo_models":
+		c.MimoModels = splitList(value)
+	case "default_model":
+		c.DefaultModel = value
+	case "default_project_id":
+		c.DefaultProjectID = value
+	case "max_steps":
+		var n int
+		if _, err := fmt.Sscanf(value, "%d", &n); err != nil || n <= 0 {
+			return fmt.Errorf("max_steps must be a positive integer")
+		}
+		c.MaxSteps = n
+	case "enable_mock":
+		c.EnableMock = value == "1" || strings.EqualFold(value, "true") || strings.EqualFold(value, "yes")
+	default:
+		return fmt.Errorf("unknown config key %q (valid: %s)", key, strings.Join(ValidConfigKeys, ", "))
+	}
+	return nil
+}
+
+// GetKey returns a config value in string form (file config, secrets masked unless reveal).
+func GetKey(c *Config, key string, reveal bool) (string, error) {
+	var v string
+	switch key {
+	case "semantic_scholar_api_key":
+		v = c.S2APIKey
+	case "openalex_email":
+		v = c.OpenAlexEmail
+	case "opencode_api_key":
+		v = c.OpenCodeAPIKey
+	case "openrouter_api_key":
+		v = c.OpenRouterAPIKey
+	case "mimo_api_key":
+		v = c.MimoAPIKey
+	case "mimo_base_url":
+		v = c.MimoBaseURL
+	case "opencode_base_url":
+		v = c.OpenCodeBaseURL
+	case "openrouter_base_url":
+		v = c.OpenRouterBaseURL
+	case "mimo_models":
+		v = strings.Join(c.MimoModels, ",")
+	case "default_model":
+		v = c.DefaultModel
+	case "default_project_id":
+		v = c.DefaultProjectID
+	case "max_steps":
+		v = fmt.Sprintf("%d", c.MaxSteps)
+	case "enable_mock":
+		v = fmt.Sprintf("%t", c.EnableMock)
+	default:
+		return "", fmt.Errorf("unknown config key %q (valid: %s)", key, strings.Join(ValidConfigKeys, ", "))
+	}
+	if IsSecretKey(key) && !reveal {
+		return MaskSecret(v), nil
+	}
+	return v, nil
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' }) {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}

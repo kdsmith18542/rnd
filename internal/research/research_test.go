@@ -1,0 +1,396 @@
+package research
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/keith/rnd/internal/config"
+	"github.com/keith/rnd/internal/store"
+)
+
+const s2PaperJSON = `{
+  "paperId": "s2aaa",
+  "title": "Shared Paper",
+  "abstract": "s2 abstract",
+  "year": 2024,
+  "venue": "S2 Venue",
+  "publicationDate": "2024-05-01",
+  "citationCount": 10,
+  "influentialCitationCount": 2,
+  "referenceCount": 5,
+  "externalIds": {"ArXiv": "2401.00001", "DOI": "10.1000/shared", "CorpusId": 123},
+  "openAccessPdf": {"url": "https://example.org/a.pdf", "status": "GREEN"},
+  "tldr": {"model": "test", "text": "shared tldr"},
+  "authors": [{"authorId": "1", "name": "Alice"}],
+  "fieldsOfStudy": ["Computer Science"],
+  "url": "https://www.semanticscholar.org/paper/s2aaa"
+}`
+
+const arxivFeedXML = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+  <entry>
+    <id>http://arxiv.org/abs/2401.00001v1</id>
+    <title>Shared Paper</title>
+    <summary>arxiv abstract</summary>
+    <published>2024-01-01T00:00:00Z</published>
+    <author><name>Alice</name></author>
+    <link href="https://arxiv.org/abs/2401.00001v1" rel="alternate" type="text/html"/>
+    <link title="pdf" href="https://arxiv.org/pdf/2401.00001v1" rel="related" type="application/pdf"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2401.00004v2</id>
+    <title>ArXiv Only Paper</title>
+    <summary>An arXiv only abstract.</summary>
+    <published>2024-02-02T00:00:00Z</published>
+    <author><name>Carol</name></author>
+    <arxiv:primary_category term="cs.CL"/>
+  </entry>
+</feed>`
+
+func workJSON(id, title, arxiv, doi, pdf string, year, cited int, refs, related []string, inv map[string][]int) map[string]any {
+	ids := map[string]any{"openalex": "https://openalex.org/" + id}
+	if arxiv != "" {
+		ids["arxiv"] = "https://arxiv.org/abs/" + arxiv
+	}
+	if doi != "" {
+		ids["doi"] = "https://doi.org/" + doi
+	}
+	w := map[string]any{
+		"id":                      "https://openalex.org/" + id,
+		"display_name":            title,
+		"title":                   title,
+		"publication_year":        year,
+		"ids":                     ids,
+		"cited_by_count":          cited,
+		"referenced_works_count":  len(refs),
+		"authorships":             []any{map[string]any{"author": map[string]any{"id": "https://openalex.org/A1", "display_name": "Alice"}}},
+		"abstract_inverted_index": inv,
+		"primary_topic":           map[string]any{"display_name": "Topic", "field": map[string]any{"display_name": "Computer Science"}},
+	}
+	if doi != "" {
+		w["doi"] = "https://doi.org/" + doi
+	}
+	if pdf != "" {
+		w["best_oa_location"] = map[string]any{"pdf_url": pdf, "landing_page_url": "https://landing.example/x"}
+	}
+	if len(refs) > 0 {
+		w["referenced_works"] = refs
+	}
+	if len(related) > 0 {
+		w["related_works"] = related
+	}
+	return w
+}
+
+type fakeBackends struct {
+	s2, oa, arxiv                *httptest.Server
+	s2Count, oaCount, arxivCount atomic.Int64
+	s2Status                     atomic.Int64 // 0 => 200, otherwise forced HTTP status
+}
+
+func newFakeBackends(t *testing.T) *fakeBackends {
+	t.Helper()
+	fb := &fakeBackends{}
+	workA := workJSON("W1", "Shared Paper", "2401.00001", "10.1000/shared", "https://example.org/oa-a.pdf", 2024, 12,
+		[]string{"https://openalex.org/W3"}, []string{"https://openalex.org/W3"},
+		map[string][]int{"OpenAlex": {0}, "abstract": {1}, "text": {2}})
+	workB := workJSON("W2", "OpenAlex Only Paper", "", "10.2000/b", "https://example.org/b.pdf", 2023, 7, nil, nil,
+		map[string][]int{"Only": {0}, "OpenAlex": {1}})
+	workC := workJSON("W3", "Citing Paper", "2401.00003", "", "https://example.org/c.pdf", 2025, 3, nil, nil,
+		map[string][]int{"Citing": {0}, "work": {1}})
+
+	fb.s2 = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fb.s2Count.Add(1)
+		if st := fb.s2Status.Load(); st != 0 {
+			http.Error(w, `{"message":"forced failure"}`, int(st))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/paper/search":
+			fmt.Fprintf(w, `{"data":[%s],"total":1}`, s2PaperJSON)
+		case strings.HasPrefix(r.URL.Path, "/paper/ARXIV:2401.00001"):
+			fmt.Fprint(w, s2PaperJSON)
+		default:
+			http.Error(w, `{"message":"paper not found"}`, http.StatusNotFound)
+		}
+	}))
+	fb.oa = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fb.oaCount.Add(1)
+		q := r.URL.Query()
+		filter := q.Get("filter")
+		w.Header().Set("Content-Type", "application/json")
+		write := func(items ...map[string]any) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": items})
+		}
+		switch {
+		case r.URL.Path == "/works/W1":
+			_ = json.NewEncoder(w).Encode(workA)
+		case r.URL.Path == "/works/W2":
+			_ = json.NewEncoder(w).Encode(workB)
+		case r.URL.Path == "/works/W3":
+			_ = json.NewEncoder(w).Encode(workC)
+		case q.Get("search") != "":
+			write(workA, workB)
+		case strings.HasPrefix(filter, "doi:"):
+			write(workA)
+		case strings.HasPrefix(filter, "ids."):
+			write(workA)
+		case strings.HasPrefix(filter, "cites:"):
+			write(workC)
+		case strings.HasPrefix(filter, "openalex_id:"):
+			write(workC)
+		default:
+			write()
+		}
+	}))
+	fb.arxiv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fb.arxivCount.Add(1)
+		w.Header().Set("Content-Type", "application/atom+xml")
+		fmt.Fprint(w, arxivFeedXML)
+	}))
+	t.Cleanup(func() {
+		fb.s2.Close()
+		fb.oa.Close()
+		fb.arxiv.Close()
+	})
+	return fb
+}
+
+func newTestService(t *testing.T, fb *fakeBackends, s2Key string) (*Service, *store.Store) {
+	t.Helper()
+	t.Setenv("RND_CONFIG_DIR", t.TempDir())
+	t.Setenv("RND_DATA_DIR", t.TempDir())
+	t.Setenv("SEMANTIC_SCHOLAR_API_KEY", s2Key)
+	t.Setenv("OPENALEX_EMAIL", "")
+	t.Setenv("OPENCODE_API_KEY", "")
+	t.Setenv("OPENROUTER_API_KEY", "")
+	t.Setenv("MIMO_API_KEY", "")
+	cfg, err := config.LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	svc := New(cfg, st)
+	svc.S2BaseURL = fb.s2.URL
+	svc.S2RecBaseURL = fb.s2.URL
+	svc.OpenAlexBaseURL = fb.oa.URL
+	svc.ArxivBaseURL = fb.arxiv.URL
+	return svc, st
+}
+
+func TestSearchMergesSourcesAndCaches(t *testing.T) {
+	fb := newFakeBackends(t)
+	svc, st := newTestService(t, fb, "")
+
+	res, err := svc.Search(context.Background(), "shared topic", SearchOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Papers) != 3 {
+		t.Fatalf("got %d papers, want 3: %+v", len(res.Papers), res.Papers)
+	}
+	if len(res.Warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", res.Warnings)
+	}
+	first := res.Papers[0]
+	if first.Title != "Shared Paper" {
+		t.Fatalf("first = %q", first.Title)
+	}
+	if first.ID != "arxiv:2401.00001" {
+		t.Fatalf("first ID = %q", first.ID)
+	}
+	if first.TLDR != "shared tldr" || first.CitationCnt != 12 || first.ArxivID != "2401.00001" || first.OpenAlexID != "W1" {
+		t.Fatalf("merged fields wrong: %+v", first)
+	}
+	srcs := strings.Join(first.Sources, ",")
+	for _, want := range []string{"s2", "openalex", "arxiv"} {
+		if !strings.Contains(srcs, want) {
+			t.Errorf("sources %q missing %q", srcs, want)
+		}
+	}
+	if res.Papers[1].Title != "OpenAlex Only Paper" || res.Papers[1].Abstract != "Only OpenAlex" || res.Papers[1].ID != "doi:10.2000/b" {
+		t.Fatalf("second paper wrong: %+v", res.Papers[1])
+	}
+	if res.Papers[2].Title != "ArXiv Only Paper" || res.Papers[2].ID != "arxiv:2401.00004" || res.Papers[2].Year != 2024 {
+		t.Fatalf("third paper wrong: %+v", res.Papers[2])
+	}
+	if res.PerSource["s2"] != 1 || res.PerSource["openalex"] != 2 || res.PerSource["arxiv"] != 2 {
+		t.Fatalf("per_source = %v", res.PerSource)
+	}
+	// Papers were stored with stable aliases.
+	if p, err := st.GetPaperByAlias("doi:10.2000/b"); err != nil || p.Title != "OpenAlex Only Paper" {
+		t.Fatalf("stored paper lookup: %+v, %v", p, err)
+	}
+	// Second identical call must be fully served from the SQLite cache.
+	s2n, oan, arxivn := fb.s2Count.Load(), fb.oaCount.Load(), fb.arxivCount.Load()
+	if _, err := svc.Search(context.Background(), "shared topic", SearchOptions{Limit: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if fb.s2Count.Load() != s2n || fb.oaCount.Load() != oan || fb.arxivCount.Load() != arxivn {
+		t.Fatalf("expected cache hit, requests changed: s2 %d->%d oa %d->%d arxiv %d->%d",
+			s2n, fb.s2Count.Load(), oan, fb.oaCount.Load(), arxivn, fb.arxivCount.Load())
+	}
+	// Fresh bypasses the cache.
+	if _, err := svc.Search(context.Background(), "shared topic", SearchOptions{Limit: 10, Fresh: true}); err != nil {
+		t.Fatal(err)
+	}
+	if fb.oaCount.Load() == oan {
+		t.Fatal("fresh search did not hit the network")
+	}
+}
+
+func TestSearchPartialFailure(t *testing.T) {
+	fb := newFakeBackends(t)
+	fb.s2Status.Store(http.StatusBadRequest)
+	svc, _ := newTestService(t, fb, "")
+
+	res, err := svc.Search(context.Background(), "shared topic", SearchOptions{Limit: 5})
+	if err != nil {
+		t.Fatalf("partial failure should not fail the search: %v", err)
+	}
+	if len(res.Warnings) != 1 || !strings.HasPrefix(res.Warnings[0], "s2:") {
+		t.Fatalf("warnings = %v", res.Warnings)
+	}
+	if len(res.Papers) != 3 {
+		t.Fatalf("papers = %d", len(res.Papers))
+	}
+
+	// All sources failing is an error.
+	_, err = svc.Search(context.Background(), "shared topic", SearchOptions{Sources: []string{"s2"}, Limit: 5, Fresh: true})
+	if err == nil || !strings.Contains(err.Error(), "all research sources failed") {
+		t.Fatalf("expected all-sources failure, got %v", err)
+	}
+	// Unknown source is validated up front.
+	if _, err := svc.Search(context.Background(), "x", SearchOptions{Sources: []string{"nope"}}); err == nil {
+		t.Fatal("expected unknown source error")
+	}
+	if _, err := svc.Search(context.Background(), "   ", SearchOptions{}); err == nil {
+		t.Fatal("expected empty query error")
+	}
+}
+
+func TestGetPaperRoutes(t *testing.T) {
+	fb := newFakeBackends(t)
+	svc, _ := newTestService(t, fb, "")
+
+	// Without an S2 key, DOI lookups go to OpenAlex first and never touch S2.
+	p, err := svc.GetPaper(context.Background(), "10.1000/shared", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ID != "arxiv:2401.00001" || p.OpenAlexID != "W1" || p.CitationCnt != 12 {
+		t.Fatalf("paper = %+v", p)
+	}
+	if fb.s2Count.Load() != 0 {
+		t.Fatalf("S2 should not be called without a key for DOI refs, count=%d", fb.s2Count.Load())
+	}
+	// Cached on the second (non-fresh) call.
+	oan := fb.oaCount.Load()
+	if _, err := svc.GetPaper(context.Background(), "10.1000/shared", false); err != nil {
+		t.Fatal(err)
+	}
+	if fb.oaCount.Load() != oan {
+		t.Fatal("expected GetPaper to use the store/cache")
+	}
+	// Title-like query falls back to a search and returns the best hit.
+	best, err := svc.GetPaper(context.Background(), "OpenAlex Only Paper", false)
+	if err != nil || best.ID != "doi:10.2000/b" {
+		t.Fatalf("best hit = %+v, %v", best, err)
+	}
+	// Unsupported URL is rejected.
+	if _, err := svc.GetPaper(context.Background(), "https://example.org/paper", false); err == nil {
+		t.Fatal("expected unsupported URL error")
+	}
+}
+
+func TestGetPaperWithS2Key(t *testing.T) {
+	fb := newFakeBackends(t)
+	svc, _ := newTestService(t, fb, "test-key")
+
+	p, err := svc.GetPaper(context.Background(), "arxiv:2401.00001", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.S2ID != "s2aaa" || p.TLDR != "shared tldr" || p.ID != "arxiv:2401.00001" {
+		t.Fatalf("paper = %+v", p)
+	}
+	if fb.s2Count.Load() == 0 {
+		t.Fatal("expected S2 to be used when a key is configured")
+	}
+	if fb.oaCount.Load() != 0 {
+		t.Fatalf("OpenAlex should not be needed when S2 succeeds, count=%d", fb.oaCount.Load())
+	}
+}
+
+func TestRelatedAndRecommendFallBackToOpenAlex(t *testing.T) {
+	fb := newFakeBackends(t)
+	svc, _ := newTestService(t, fb, "")
+	ctx := context.Background()
+
+	cits, err := svc.Citations(ctx, "arxiv:2401.00001", 10, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cits.Source != "openalex" || len(cits.Items) != 1 || cits.Items[0].Paper.Title != "Citing Paper" || cits.Items[0].Paper.ID != "arxiv:2401.00003" {
+		t.Fatalf("citations = %+v", cits)
+	}
+	refs, err := svc.References(ctx, "arxiv:2401.00001", 10, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refs.Source != "openalex" || len(refs.Items) != 1 || refs.Items[0].Paper.Title != "Citing Paper" {
+		t.Fatalf("references = %+v", refs)
+	}
+	rec, err := svc.Recommend(ctx, "arxiv:2401.00001", 5, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Source != "openalex" || len(rec.Papers) != 1 || rec.Papers[0].Title != "Citing Paper" {
+		t.Fatalf("recommend = %+v", rec)
+	}
+}
+
+func TestExcerptsAndTruncate(t *testing.T) {
+	text := "Intro paragraph about compilers.\n\nRetrieval augmented generation improves code generation by fetching evidence. This paragraph has both terms.\n\nAnother paragraph mentions retrieval only.\n\n12\n\nFinal retrieval augmented generation note."
+	ex := FindExcerpts(text, "retrieval augmented generation", 2)
+	if len(ex) != 2 {
+		t.Fatalf("excerpts = %v", ex)
+	}
+	if !strings.Contains(ex[0], "improves code generation") {
+		t.Fatalf("top excerpt = %q", ex[0])
+	}
+	if got := TruncateText("hello world", 5); got != "hello…" {
+		t.Fatalf("TruncateText = %q", got)
+	}
+	if got := TruncateText("hello", 10); got != "hello" {
+		t.Fatalf("TruncateText short = %q", got)
+	}
+	if len(FindExcerpts(text, "zzz", 3)) != 0 {
+		t.Fatal("expected no excerpts")
+	}
+}
+
+func TestNormalizeSources(t *testing.T) {
+	got, err := NormalizeSources([]string{"s2, arxiv", "semantic_scholar"})
+	if err != nil || strings.Join(got, ",") != "s2,arxiv" {
+		t.Fatalf("NormalizeSources = %v, %v", got, err)
+	}
+	def, err := NormalizeSources(nil)
+	if err != nil || strings.Join(def, ",") != "s2,openalex,arxiv" {
+		t.Fatalf("default sources = %v, %v", def, err)
+	}
+	if _, err := NormalizeSources([]string{"bogus"}); err == nil {
+		t.Fatal("expected error for unknown source")
+	}
+}

@@ -1,0 +1,24 @@
+# Build output
+/bin/
+*.exe
+*.test
+*.out
+
+# Frontend dependencies and generated UI bundle
+web/node_modules/
+internal/webui/dist/
+web/coverage/
+
+# Local runtime data and secrets
+*.db
+*.db-shm
+*.db-wal
+/rnd-docs/
+.env
+.env.*
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

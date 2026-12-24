@@ -1,0 +1,956 @@
+package store
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/keith/rnd/internal/model"
+)
+
+var ErrNotFound = errors.New("not found")
+
+type Store struct {
+	db *sql.DB
+	mu sync.Mutex // serializes multi-statement paper upserts
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS api_cache (
+	key TEXT PRIMARY KEY,
+	body TEXT NOT NULL,
+	expires_at INTEGER NOT NULL,
+	created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS papers (
+	id TEXT PRIMARY KEY,
+	data TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS paper_aliases (
+	alias TEXT PRIMARY KEY,
+	paper_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_paper_aliases_paper ON paper_aliases(paper_id);
+CREATE TABLE IF NOT EXISTS projects (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	path TEXT NOT NULL UNIQUE,
+	repo_url TEXT NOT NULL DEFAULT '',
+	default_model TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_papers (
+	project_id TEXT NOT NULL,
+	paper_id TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'inbox',
+	tags TEXT NOT NULL DEFAULT '',
+	added_at INTEGER NOT NULL,
+	PRIMARY KEY (project_id, paper_id)
+);
+CREATE TABLE IF NOT EXISTS notes (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	project_id TEXT NOT NULL,
+	paper_id TEXT NOT NULL,
+	body TEXT NOT NULL,
+	created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	title TEXT NOT NULL DEFAULT '',
+	model TEXT NOT NULL DEFAULT '',
+	summary TEXT NOT NULL DEFAULT '',
+	summary_upto INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id, updated_at);
+CREATE TABLE IF NOT EXISTS messages (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	session_id TEXT NOT NULL,
+	role TEXT NOT NULL,
+	content TEXT NOT NULL DEFAULT '',
+	reasoning TEXT NOT NULL DEFAULT '',
+	tool_calls TEXT NOT NULL DEFAULT '',
+	tool_call_id TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL DEFAULT '',
+	usage TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
+CREATE TABLE IF NOT EXISTS documents (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	session_id TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL,
+	kind TEXT NOT NULL DEFAULT 'memo',
+	filename TEXT NOT NULL,
+	content TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project_id, updated_at);
+`
+
+func Open(path string) (*Store, error) {
+	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return nil, err
+		}
+	}
+	dsn := path
+	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		dsn = "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	if _, err := db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func newID(prefix string) string {
+	b := make([]byte, 10)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%s%d", prefix, time.Now().UnixNano())
+	}
+	return prefix + hex.EncodeToString(b)
+}
+
+func ms(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
+func fromMS(v int64) time.Time {
+	if v == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(v)
+}
+
+// ---- Cache ----
+
+func (s *Store) CacheGet(key string) (string, bool) {
+	var body string
+	var exp int64
+	err := s.db.QueryRow(`SELECT body, expires_at FROM api_cache WHERE key=?`, key).Scan(&body, &exp)
+	if err != nil {
+		return "", false
+	}
+	if time.Now().UnixMilli() > exp {
+		_, _ = s.db.Exec(`DELETE FROM api_cache WHERE key=?`, key)
+		return "", false
+	}
+	return body, true
+}
+
+func (s *Store) CacheSet(key, body string, ttl time.Duration) error {
+	now := time.Now()
+	_, err := s.db.Exec(`INSERT INTO api_cache(key, body, expires_at, created_at) VALUES(?,?,?,?)
+		ON CONFLICT(key) DO UPDATE SET body=excluded.body, expires_at=excluded.expires_at, created_at=excluded.created_at`,
+		key, body, now.Add(ttl).UnixMilli(), now.UnixMilli())
+	return err
+}
+
+func (s *Store) CacheClear() error {
+	_, err := s.db.Exec(`DELETE FROM api_cache`)
+	return err
+}
+
+func (s *Store) CacheStats() (entries int, bytes int64) {
+	var n, b sql.NullInt64
+	_ = s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(LENGTH(body)),0) FROM api_cache`).Scan(&n, &b)
+	return int(n.Int64), b.Int64
+}
+
+// ---- Papers ----
+
+// SavePaper upserts a paper, resolving identity through aliases so the
+// canonical ID stays stable once created. It updates p in place with the
+// merged record and returns the stored ID.
+func (s *Store) SavePaper(p *model.Paper) (string, error) {
+	if p == nil {
+		return "", errors.New("nil paper")
+	}
+	aliases := model.Aliases(p)
+	canonical := model.CanonicalID(p)
+	if canonical == "" {
+		canonical = "title:" + newID("")
+		aliases = append(aliases, canonical)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	target := ""
+	for _, a := range aliases {
+		var pid string
+		if err := s.db.QueryRow(`SELECT paper_id FROM paper_aliases WHERE alias=?`, a).Scan(&pid); err == nil && pid != "" {
+			target = pid
+			break
+		}
+	}
+	if target == "" {
+		var existing string
+		if err := s.db.QueryRow(`SELECT id FROM papers WHERE id=?`, canonical).Scan(&existing); err == nil {
+			target = existing
+		}
+	}
+	if target == "" {
+		target = canonical
+	}
+
+	var merged *model.Paper
+	if raw, err := s.getPaperRaw(target); err == nil {
+		var ex model.Paper
+		if json.Unmarshal([]byte(raw), &ex) == nil {
+			merged = &ex
+		}
+	}
+	if merged == nil {
+		cp := *p
+		merged = &cp
+	} else {
+		model.MergeInto(merged, p)
+	}
+	merged.ID = target
+
+	data, err := json.Marshal(merged)
+	if err != nil {
+		return "", err
+	}
+	if _, err := s.db.Exec(`INSERT INTO papers(id, data, updated_at) VALUES(?,?,?)
+		ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at`,
+		target, string(data), time.Now().UnixMilli()); err != nil {
+		return "", err
+	}
+	allAliases := model.Aliases(merged)
+	for _, a := range aliases {
+		allAliases = append(allAliases, a)
+	}
+	for _, a := range allAliases {
+		if a == "" {
+			continue
+		}
+		if _, err := s.db.Exec(`INSERT INTO paper_aliases(alias, paper_id) VALUES(?,?)
+			ON CONFLICT(alias) DO UPDATE SET paper_id=excluded.paper_id`, a, target); err != nil {
+			return "", err
+		}
+	}
+	*p = *merged
+	p.ID = target
+	return target, nil
+}
+
+func (s *Store) getPaperRaw(id string) (string, error) {
+	var raw string
+	err := s.db.QueryRow(`SELECT data FROM papers WHERE id=?`, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return raw, err
+}
+
+func (s *Store) GetPaperByAlias(alias string) (*model.Paper, error) {
+	alias = strings.TrimSpace(alias)
+	if alias == "" {
+		return nil, ErrNotFound
+	}
+	var raw string
+	err := s.db.QueryRow(`SELECT p.data FROM paper_aliases a JOIN papers p ON p.id = a.paper_id WHERE a.alias=?`, alias).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = s.db.QueryRow(`SELECT data FROM papers WHERE id=?`, alias).Scan(&raw)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var p model.Paper
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// ---- Projects ----
+
+func canonicalPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if strings.HasPrefix(p, "~") {
+		if h, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(h, strings.TrimPrefix(p, "~"))
+		}
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	abs = filepath.Clean(abs)
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = resolved
+	}
+	return abs
+}
+
+func (s *Store) CreateProject(path, name string) (*model.Project, error) {
+	abs := canonicalPath(path)
+	if abs == "" {
+		return nil, errors.New("project path is required")
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return nil, fmt.Errorf("project path: %w", err)
+	}
+	if !st.IsDir() {
+		return nil, fmt.Errorf("project path is not a directory: %s", abs)
+	}
+	if name = strings.TrimSpace(name); name == "" {
+		name = filepath.Base(abs)
+	}
+	now := time.Now()
+	pr := &model.Project{ID: newID("prj_"), Name: name, Path: abs, CreatedAt: now, UpdatedAt: now}
+	_, err = s.db.Exec(`INSERT INTO projects(id, name, path, repo_url, default_model, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?)`, pr.ID, pr.Name, pr.Path, pr.RepoURL, pr.DefaultModel, ms(pr.CreatedAt), ms(pr.UpdatedAt))
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return nil, fmt.Errorf("a project with path %s already exists", abs)
+		}
+		return nil, err
+	}
+	return pr, nil
+}
+
+// EnsureProject returns an existing project for the path or creates it.
+func (s *Store) EnsureProject(path string) (*model.Project, error) {
+	abs := canonicalPath(path)
+	if abs == "" {
+		return nil, errors.New("project path is required")
+	}
+	if pr, err := s.GetProjectByPath(abs); err == nil {
+		return pr, nil
+	}
+	return s.CreateProject(abs, "")
+}
+
+// CanonicalProjectPath exposes path normalisation for callers.
+func CanonicalProjectPath(path string) string { return canonicalPath(path) }
+
+func scanProject(sc interface{ Scan(...any) error }) (*model.Project, error) {
+	var pr model.Project
+	var created, updated int64
+	if err := sc.Scan(&pr.ID, &pr.Name, &pr.Path, &pr.RepoURL, &pr.DefaultModel, &created, &updated); err != nil {
+		return nil, err
+	}
+	pr.CreatedAt = fromMS(created)
+	pr.UpdatedAt = fromMS(updated)
+	return &pr, nil
+}
+
+const projectCols = `id, name, path, repo_url, default_model, created_at, updated_at`
+
+func (s *Store) GetProject(id string) (*model.Project, error) {
+	row := s.db.QueryRow(`SELECT `+projectCols+` FROM projects WHERE id=?`, id)
+	pr, err := scanProject(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return pr, err
+}
+
+func (s *Store) GetProjectByPath(path string) (*model.Project, error) {
+	row := s.db.QueryRow(`SELECT `+projectCols+` FROM projects WHERE path=?`, canonicalPath(path))
+	pr, err := scanProject(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return pr, err
+}
+
+func (s *Store) ListProjects() ([]*model.Project, error) {
+	rows, err := s.db.Query(`SELECT ` + projectCols + ` FROM projects ORDER BY updated_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*model.Project{}
+	for rows.Next() {
+		pr, err := scanProject(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pr)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateProject(pr *model.Project) error {
+	if pr == nil || pr.ID == "" {
+		return errors.New("invalid project")
+	}
+	pr.UpdatedAt = time.Now()
+	res, err := s.db.Exec(`UPDATE projects SET name=?, path=?, repo_url=?, default_model=?, updated_at=? WHERE id=?`,
+		pr.Name, pr.Path, pr.RepoURL, pr.DefaultModel, ms(pr.UpdatedAt), pr.ID)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return fmt.Errorf("a project with path %s already exists", pr.Path)
+		}
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) DeleteProject(id string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`DELETE FROM messages WHERE session_id IN (SELECT id FROM sessions WHERE project_id=?)`,
+		`DELETE FROM sessions WHERE project_id=?`,
+		`DELETE FROM documents WHERE project_id=?`,
+		`DELETE FROM notes WHERE project_id=?`,
+		`DELETE FROM project_papers WHERE project_id=?`,
+		`DELETE FROM projects WHERE id=?`,
+	} {
+		if _, err := tx.Exec(q, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ---- Library ----
+
+func splitTags(s string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '\n' }) {
+		t = strings.TrimSpace(t)
+		if t != "" && !seen[strings.ToLower(t)] {
+			seen[strings.ToLower(t)] = true
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func joinTags(tags []string) string {
+	return strings.Join(splitTags(strings.Join(tags, ",")), ",")
+}
+
+// AddToLibrary saves a paper to a project's library. Empty status/tags on an
+// existing item keep the previous values.
+func (s *Store) AddToLibrary(projectID, paperID, status, tags string) error {
+	if projectID == "" || paperID == "" {
+		return errors.New("project_id and paper_id are required")
+	}
+	status = strings.TrimSpace(status)
+	tags = joinTags(splitTags(tags))
+	now := time.Now().UnixMilli()
+	var existingStatus, existingTags string
+	err := s.db.QueryRow(`SELECT status, tags FROM project_papers WHERE project_id=? AND paper_id=?`, projectID, paperID).Scan(&existingStatus, &existingTags)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if status == "" {
+			status = "inbox"
+		}
+		_, err = s.db.Exec(`INSERT INTO project_papers(project_id, paper_id, status, tags, added_at) VALUES(?,?,?,?,?)`,
+			projectID, paperID, status, tags, now)
+		return err
+	case err != nil:
+		return err
+	default:
+		if status == "" {
+			status = existingStatus
+		}
+		if tags == "" {
+			tags = existingTags
+		}
+		_, err = s.db.Exec(`UPDATE project_papers SET status=?, tags=? WHERE project_id=? AND paper_id=?`, status, tags, projectID, paperID)
+		return err
+	}
+}
+
+func (s *Store) UpdateLibraryItem(projectID, paperID, status, tags string) error {
+	if status == "" && tags == "" {
+		return nil
+	}
+	var existingStatus, existingTags string
+	err := s.db.QueryRow(`SELECT status, tags FROM project_papers WHERE project_id=? AND paper_id=?`, projectID, paperID).Scan(&existingStatus, &existingTags)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status == "" {
+		status = existingStatus
+	}
+	if tags == "" {
+		tags = existingTags
+	} else {
+		tags = joinTags(splitTags(tags))
+	}
+	_, err = s.db.Exec(`UPDATE project_papers SET status=?, tags=? WHERE project_id=? AND paper_id=?`, status, tags, projectID, paperID)
+	return err
+}
+
+// SetLibraryItem overwrites status and tags exactly (used by the UI editor).
+func (s *Store) SetLibraryItem(projectID, paperID, status, tags string) error {
+	if strings.TrimSpace(status) == "" {
+		status = "inbox"
+	}
+	res, err := s.db.Exec(`UPDATE project_papers SET status=?, tags=? WHERE project_id=? AND paper_id=?`,
+		status, joinTags(splitTags(tags)), projectID, paperID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) RemoveFromLibrary(projectID, paperID string) error {
+	if _, err := s.db.Exec(`DELETE FROM project_papers WHERE project_id=? AND paper_id=?`, projectID, paperID); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM notes WHERE project_id=? AND paper_id=?`, projectID, paperID)
+	return err
+}
+
+func (s *Store) ListLibrary(projectID string) ([]*model.LibraryItem, error) {
+	rows, err := s.db.Query(`SELECT p.data, pp.status, pp.tags, pp.added_at
+		FROM project_papers pp JOIN papers p ON p.id = pp.paper_id
+		WHERE pp.project_id=? ORDER BY pp.added_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	items := []*model.LibraryItem{}
+	for rows.Next() {
+		var raw, status, tags string
+		var added int64
+		if err := rows.Scan(&raw, &status, &tags, &added); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		var p model.Paper
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			continue
+		}
+		items = append(items, &model.LibraryItem{Paper: &p, Status: status, Tags: splitTags(tags), AddedAt: fromMS(added)})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	// Close the result set before issuing follow-up queries: the store uses a
+	// single SQLite connection, so nested queries while rows are open would block.
+	rows.Close()
+	for _, it := range items {
+		notes, _ := s.ListNotes(projectID, it.Paper.ID)
+		it.Notes = notes
+	}
+	return items, nil
+}
+
+func (s *Store) GetLibraryItem(projectID, paperID string) (*model.LibraryItem, error) {
+	var raw, status, tags string
+	var added int64
+	err := s.db.QueryRow(`SELECT p.data, pp.status, pp.tags, pp.added_at
+		FROM project_papers pp JOIN papers p ON p.id = pp.paper_id
+		WHERE pp.project_id=? AND pp.paper_id=?`, projectID, paperID).Scan(&raw, &status, &tags, &added)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var p model.Paper
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		return nil, err
+	}
+	it := &model.LibraryItem{Paper: &p, Status: status, Tags: splitTags(tags), AddedAt: fromMS(added)}
+	it.Notes, _ = s.ListNotes(projectID, p.ID)
+	return it, nil
+}
+
+func (s *Store) AddNote(projectID, paperID, body string) (*model.Note, error) {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return nil, errors.New("note body is required")
+	}
+	now := time.Now()
+	res, err := s.db.Exec(`INSERT INTO notes(project_id, paper_id, body, created_at) VALUES(?,?,?,?)`,
+		projectID, paperID, body, ms(now))
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return &model.Note{ID: id, ProjectID: projectID, PaperID: paperID, Body: body, CreatedAt: now}, nil
+}
+
+func (s *Store) ListNotes(projectID, paperID string) ([]model.Note, error) {
+	rows, err := s.db.Query(`SELECT id, body, created_at FROM notes WHERE project_id=? AND paper_id=? ORDER BY id ASC`, projectID, paperID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Note
+	for rows.Next() {
+		var n model.Note
+		var created int64
+		if err := rows.Scan(&n.ID, &n.Body, &created); err != nil {
+			return nil, err
+		}
+		n.ProjectID = projectID
+		n.PaperID = paperID
+		n.CreatedAt = fromMS(created)
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// ---- Sessions ----
+
+func (s *Store) CreateSession(sess *model.Session) error {
+	if sess.ID == "" {
+		sess.ID = newID("ses_")
+	}
+	now := time.Now()
+	if sess.CreatedAt.IsZero() {
+		sess.CreatedAt = now
+	}
+	sess.UpdatedAt = now
+	_, err := s.db.Exec(`INSERT INTO sessions(id, project_id, title, model, summary, summary_upto, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?)`,
+		sess.ID, sess.ProjectID, sess.Title, sess.Model, sess.Summary, sess.SummaryUpto, ms(sess.CreatedAt), ms(sess.UpdatedAt))
+	return err
+}
+
+func scanSession(sc interface{ Scan(...any) error }) (*model.Session, error) {
+	var se model.Session
+	var created, updated int64
+	if err := sc.Scan(&se.ID, &se.ProjectID, &se.Title, &se.Model, &se.Summary, &se.SummaryUpto, &created, &updated); err != nil {
+		return nil, err
+	}
+	se.CreatedAt = fromMS(created)
+	se.UpdatedAt = fromMS(updated)
+	return &se, nil
+}
+
+const sessionCols = `id, project_id, title, model, summary, summary_upto, created_at, updated_at`
+
+func (s *Store) GetSession(id string) (*model.Session, error) {
+	row := s.db.QueryRow(`SELECT `+sessionCols+` FROM sessions WHERE id=?`, id)
+	se, err := scanSession(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return se, err
+}
+
+func (s *Store) ListSessions(projectID string) ([]*model.Session, error) {
+	rows, err := s.db.Query(`SELECT `+sessionCols+` FROM sessions WHERE project_id=? ORDER BY updated_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*model.Session{}
+	for rows.Next() {
+		se, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, se)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateSession(se *model.Session) error {
+	if se == nil || se.ID == "" {
+		return errors.New("invalid session")
+	}
+	se.UpdatedAt = time.Now()
+	res, err := s.db.Exec(`UPDATE sessions SET title=?, model=?, summary=?, summary_upto=?, updated_at=? WHERE id=?`,
+		se.Title, se.Model, se.Summary, se.SummaryUpto, ms(se.UpdatedAt), se.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) TouchSession(id string) error {
+	_, err := s.db.Exec(`UPDATE sessions SET updated_at=? WHERE id=?`, time.Now().UnixMilli(), id)
+	return err
+}
+
+func (s *Store) DeleteSession(id string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{`DELETE FROM messages WHERE session_id=?`, `DELETE FROM sessions WHERE id=?`} {
+		if _, err := tx.Exec(q, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ---- Messages ----
+
+func (s *Store) AddMessage(m *model.Message) error {
+	if m == nil || m.SessionID == "" {
+		return errors.New("message requires session_id")
+	}
+	if m.CreatedAt.IsZero() {
+		m.CreatedAt = time.Now()
+	}
+	var tc, usage string
+	if len(m.ToolCalls) > 0 {
+		b, _ := json.Marshal(m.ToolCalls)
+		tc = string(b)
+	}
+	if m.Usage != nil {
+		b, _ := json.Marshal(m.Usage)
+		usage = string(b)
+	}
+	res, err := s.db.Exec(`INSERT INTO messages(session_id, role, content, reasoning, tool_calls, tool_call_id, name, usage, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?)`,
+		m.SessionID, m.Role, m.Content, m.Reasoning, tc, m.ToolCallID, m.Name, usage, ms(m.CreatedAt))
+	if err != nil {
+		return err
+	}
+	id, _ := res.LastInsertId()
+	m.ID = id
+	return nil
+}
+
+func (s *Store) ListMessages(sessionID string, afterID int64) ([]*model.Message, error) {
+	rows, err := s.db.Query(`SELECT id, session_id, role, content, reasoning, tool_calls, tool_call_id, name, usage, created_at
+		FROM messages WHERE session_id=? AND id>? ORDER BY id ASC`, sessionID, afterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*model.Message{}
+	for rows.Next() {
+		var m model.Message
+		var tc, usage string
+		var created int64
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Content, &m.Reasoning, &tc, &m.ToolCallID, &m.Name, &usage, &created); err != nil {
+			return nil, err
+		}
+		m.CreatedAt = fromMS(created)
+		if tc != "" {
+			_ = json.Unmarshal([]byte(tc), &m.ToolCalls)
+		}
+		if usage != "" {
+			var u model.Usage
+			if json.Unmarshal([]byte(usage), &u) == nil {
+				m.Usage = &u
+			}
+		}
+		out = append(out, &m)
+	}
+	return out, rows.Err()
+}
+
+// ---- Documents ----
+
+func slugify(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	lastDash := false
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+			lastDash = false
+		case r == ' ' || r == '-' || r == '_' || r == '.' || r == '/' || r == ':':
+			if !lastDash && b.Len() > 0 {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if len(out) > 70 {
+		out = strings.Trim(out[:70], "-")
+	}
+	if out == "" {
+		out = "document"
+	}
+	return out
+}
+
+// NormalizeDocKind maps free-form kinds onto the supported document kinds.
+func NormalizeDocKind(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "research_paper", "paper", "research":
+		return model.DocKindPaper
+	case "design_doc", "design", "engineering_doc", "engineering_design", "architecture", "spec":
+		return model.DocKindDesign
+	case "plan", "implementation_plan", "roadmap", "project_plan":
+		return model.DocKindPlan
+	case "literature_review", "review", "survey":
+		return model.DocKindReview
+	default:
+		return model.DocKindMemo
+	}
+}
+
+func normalizeFilename(name, title, fallbackID string) string {
+	name = strings.TrimSpace(name)
+	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
+	name = strings.TrimSuffix(name, ".md")
+	if name == "" || name == "." || name == "/" {
+		name = slugify(title)
+	} else {
+		name = slugify(name)
+	}
+	return name + ".md"
+}
+
+func (s *Store) uniqueFilename(projectID, base, excludeID string) string {
+	stem := strings.TrimSuffix(base, ".md")
+	candidate := base
+	for i := 2; i < 1000; i++ {
+		var other string
+		err := s.db.QueryRow(`SELECT id FROM documents WHERE project_id=? AND filename=? AND id<>?`, projectID, candidate, excludeID).Scan(&other)
+		if errors.Is(err, sql.ErrNoRows) {
+			return candidate
+		}
+		candidate = fmt.Sprintf("%s-%d.md", stem, i)
+	}
+	return fmt.Sprintf("%s-%s.md", stem, newID(""))
+}
+
+// SaveDocument creates or updates a document. On create doc.ID is assigned.
+func (s *Store) SaveDocument(doc *model.Document) error {
+	if doc == nil {
+		return errors.New("nil document")
+	}
+	now := time.Now()
+	doc.Kind = NormalizeDocKind(doc.Kind)
+	doc.Title = strings.TrimSpace(doc.Title)
+	if doc.Title == "" {
+		doc.Title = "Untitled document"
+	}
+	if doc.ID == "" {
+		doc.ID = newID("doc_")
+		doc.CreatedAt = now
+		doc.UpdatedAt = now
+		doc.Filename = s.uniqueFilename(doc.ProjectID, normalizeFilename(doc.Filename, doc.Title, doc.ID), doc.ID)
+		_, err := s.db.Exec(`INSERT INTO documents(id, project_id, session_id, title, kind, filename, content, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?)`,
+			doc.ID, doc.ProjectID, doc.SessionID, doc.Title, doc.Kind, doc.Filename, doc.Content, ms(doc.CreatedAt), ms(doc.UpdatedAt))
+		return err
+	}
+	existing, err := s.GetDocument(doc.ID)
+	if err != nil {
+		return err
+	}
+	doc.CreatedAt = existing.CreatedAt
+	doc.UpdatedAt = now
+	if doc.ProjectID == "" {
+		doc.ProjectID = existing.ProjectID
+	}
+	if doc.SessionID == "" {
+		doc.SessionID = existing.SessionID
+	}
+	if strings.TrimSpace(doc.Filename) == "" {
+		doc.Filename = existing.Filename
+	} else {
+		doc.Filename = s.uniqueFilename(doc.ProjectID, normalizeFilename(doc.Filename, doc.Title, doc.ID), doc.ID)
+	}
+	_, err = s.db.Exec(`UPDATE documents SET title=?, kind=?, filename=?, content=?, session_id=?, updated_at=? WHERE id=?`,
+		doc.Title, doc.Kind, doc.Filename, doc.Content, doc.SessionID, ms(doc.UpdatedAt), doc.ID)
+	return err
+}
+
+func scanDocument(sc interface{ Scan(...any) error }, withContent bool) (*model.Document, error) {
+	var d model.Document
+	var created, updated int64
+	if err := sc.Scan(&d.ID, &d.ProjectID, &d.SessionID, &d.Title, &d.Kind, &d.Filename, &d.Content, &created, &updated); err != nil {
+		return nil, err
+	}
+	d.CreatedAt = fromMS(created)
+	d.UpdatedAt = fromMS(updated)
+	return &d, nil
+}
+
+func (s *Store) GetDocument(id string) (*model.Document, error) {
+	row := s.db.QueryRow(`SELECT id, project_id, session_id, title, kind, filename, content, created_at, updated_at FROM documents WHERE id=?`, id)
+	d, err := scanDocument(row, true)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return d, err
+}
+
+func (s *Store) ListDocuments(projectID string) ([]*model.DocumentSummary, error) {
+	rows, err := s.db.Query(`SELECT id, project_id, session_id, title, kind, filename, LENGTH(content), created_at, updated_at
+		FROM documents WHERE project_id=? ORDER BY updated_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*model.DocumentSummary{}
+	for rows.Next() {
+		var d model.DocumentSummary
+		var created, updated int64
+		if err := rows.Scan(&d.ID, &d.ProjectID, &d.SessionID, &d.Title, &d.Kind, &d.Filename, &d.Bytes, &created, &updated); err != nil {
+			return nil, err
+		}
+		d.CreatedAt = fromMS(created)
+		d.UpdatedAt = fromMS(updated)
+		out = append(out, &d)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteDocument(id string) error {
+	_, err := s.db.Exec(`DELETE FROM documents WHERE id=?`, id)
+	return err
+}

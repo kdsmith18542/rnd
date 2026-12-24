@@ -1,0 +1,199 @@
+package model
+
+import "time"
+
+// ---- Research ----
+
+type Author struct {
+	Name string `json:"name"`
+	ID   string `json:"id,omitempty"`
+}
+
+type Paper struct {
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Abstract    string   `json:"abstract,omitempty"`
+	Year        int      `json:"year,omitempty"`
+	PubDate     string   `json:"publication_date,omitempty"`
+	Venue       string   `json:"venue,omitempty"`
+	Authors     []Author `json:"authors,omitempty"`
+	CitationCnt int      `json:"citation_count,omitempty"`
+	RefCount    int      `json:"reference_count,omitempty"`
+	Influential int      `json:"influential_citation_count,omitempty"`
+	TLDR        string   `json:"tldr,omitempty"`
+	Fields      []string `json:"fields_of_study,omitempty"`
+	URL         string   `json:"url,omitempty"`
+	PDFURL      string   `json:"pdf_url,omitempty"`
+	DOI         string   `json:"doi,omitempty"`
+	ArxivID     string   `json:"arxiv_id,omitempty"`
+	S2ID        string   `json:"s2_id,omitempty"`
+	OpenAlexID  string   `json:"openalex_id,omitempty"`
+	CorpusID    string   `json:"corpus_id,omitempty"`
+	PubMedID    string   `json:"pubmed_id,omitempty"`
+	Sources     []string `json:"sources,omitempty"`
+	Score       float64  `json:"score,omitempty"`
+}
+
+type Citation struct {
+	Paper         *Paper   `json:"paper"`
+	Contexts      []string `json:"contexts,omitempty"`
+	Intents       []string `json:"intents,omitempty"`
+	IsInfluential bool     `json:"is_influential,omitempty"`
+	Source        string   `json:"source,omitempty"`
+}
+
+type Note struct {
+	ID        int64     `json:"id"`
+	ProjectID string    `json:"project_id"`
+	PaperID   string    `json:"paper_id"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type LibraryItem struct {
+	Paper   *Paper    `json:"paper"`
+	Status  string    `json:"status"`
+	Tags    []string  `json:"tags,omitempty"`
+	AddedAt time.Time `json:"added_at"`
+	Notes   []Note    `json:"notes,omitempty"`
+}
+
+// ---- Projects ----
+
+type Project struct {
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Path         string    `json:"path"`
+	RepoURL      string    `json:"repo_url,omitempty"`
+	DefaultModel string    `json:"default_model,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// ---- Sessions / R&D agent ----
+
+type ToolCall struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"` // raw JSON string
+}
+
+type Usage struct {
+	PromptTokens     int     `json:"prompt_tokens"`
+	CompletionTokens int     `json:"completion_tokens"`
+	TotalTokens      int     `json:"total_tokens"`
+	ReasoningTokens  int     `json:"reasoning_tokens,omitempty"`
+	Cost             float64 `json:"cost,omitempty"`
+}
+
+type Message struct {
+	ID         int64      `json:"id"`
+	SessionID  string     `json:"session_id,omitempty"`
+	Role       string     `json:"role"` // user | assistant | tool | system
+	Content    string     `json:"content,omitempty"`
+	Reasoning  string     `json:"reasoning,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Name       string     `json:"name,omitempty"`
+	Usage      *Usage     `json:"usage,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
+type Session struct {
+	ID          string    `json:"id"`
+	ProjectID   string    `json:"project_id"`
+	Title       string    `json:"title"`
+	Model       string    `json:"model"`
+	Summary     string    `json:"summary,omitempty"`
+	SummaryUpto int64     `json:"summary_upto,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Running     bool      `json:"running,omitempty"` // runtime-only flag
+}
+
+// ---- Deliverables (plans, design docs, papers) ----
+
+const (
+	DocKindPaper  = "research_paper"
+	DocKindDesign = "design_doc"
+	DocKindPlan   = "plan"
+	DocKindReview = "literature_review"
+	DocKindMemo   = "memo"
+)
+
+type Document struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	SessionID string    `json:"session_id,omitempty"`
+	Title     string    `json:"title"`
+	Kind      string    `json:"kind"`
+	Filename  string    `json:"filename"`
+	Content   string    `json:"content"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// DocumentSummary is the list-view form of a document (without content).
+type DocumentSummary struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	SessionID string    `json:"session_id,omitempty"`
+	Title     string    `json:"title"`
+	Kind      string    `json:"kind"`
+	Filename  string    `json:"filename"`
+	Bytes     int       `json:"bytes"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// ---- Providers / usage ----
+
+type ModelInfo struct {
+	Ref           string  `json:"ref"` // provider/model
+	Provider      string  `json:"provider"`
+	ID            string  `json:"id"`
+	Name          string  `json:"name,omitempty"`
+	ContextLength int     `json:"context_length,omitempty"`
+	InputPrice    float64 `json:"input_price,omitempty"`  // USD per 1M tokens
+	OutputPrice   float64 `json:"output_price,omitempty"` // USD per 1M tokens
+}
+
+type UsageMeter struct {
+	Label    string  `json:"label"`
+	Kind     string  `json:"kind,omitempty"` // percent | credits | text
+	Percent  float64 `json:"percent,omitempty"`
+	Status   string  `json:"status,omitempty"`
+	ResetsAt string  `json:"resets_at,omitempty"`
+	Detail   string  `json:"detail,omitempty"`
+	Used     float64 `json:"used,omitempty"`
+	Limit    float64 `json:"limit,omitempty"`
+}
+
+type ProviderUsage struct {
+	Provider   string       `json:"provider"`
+	Name       string       `json:"name,omitempty"`
+	Configured bool         `json:"configured"`
+	Meters     []UsageMeter `json:"meters,omitempty"`
+	Note       string       `json:"note,omitempty"`
+	Error      string       `json:"error,omitempty"`
+}
+
+// ProviderStatus is the public (secret-free) view of a provider.
+type ProviderStatus struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Configured     bool   `json:"configured"`
+	BaseURL        string `json:"base_url,omitempty"`
+	UsageSupported bool   `json:"usage_supported"`
+	Note           string `json:"note,omitempty"`
+}
+
+// ---- Events ----
+
+type Event struct {
+	Type      string         `json:"type"`
+	SessionID string         `json:"session_id,omitempty"`
+	ProjectID string         `json:"project_id,omitempty"`
+	Data      map[string]any `json:"data,omitempty"`
+	Time      time.Time      `json:"time"`
+}
