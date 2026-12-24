@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -43,7 +45,10 @@ or the directory the server is started in.`,
 			srv := mcp.New(rt.Store, rt.Research, pr)
 			ctx, stop := signalContext()
 			defer stop()
-			return srv.Serve(ctx, os.Stdin, os.Stdout)
+			if err := srv.Serve(ctx, os.Stdin, os.Stdout); err != nil && !errors.Is(err, context.Canceled) {
+				return err
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&projectRef, "project", "", "Default project ID or path for library/document tools (default: RND_PROJECT, configured default, or current directory)")

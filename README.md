@@ -33,8 +33,11 @@ make build            # builds web/ and embeds it into bin/rnd (static Linux bin
 
 `rnd gui` serves on `http://127.0.0.1:8765` by default and falls back to a free
 port if 8765 is busy. It injects a per-run local API token into the UI page;
-every `/api/*` request needs that token, so other local processes and web pages
-cannot drive the app.
+every `/api/*` request needs that token, and requests with an unknown `Host` or
+a foreign `Origin` are refused, so web pages cannot drive the app (pass
+`--allow-host NAME` when serving behind a reverse proxy). The token is not a
+barrier against other programs on the same machine: they can load the UI page
+and read it.
 
 First steps in the GUI:
 
@@ -76,7 +79,8 @@ it). The HTTP API never returns raw keys – only `*_set` flags and masked hints
 
 Environment overrides: `OPENCODE_API_KEY`, `OPENROUTER_API_KEY`, `MIMO_API_KEY`,
 `RND_MIMO_BASE_URL`, `RND_OPENCODE_BASE_URL`, `RND_OPENROUTER_BASE_URL`,
-`SEMANTIC_SCHOLAR_API_KEY` / `RND_S2_API_KEY`, `RND_OPENALEX_EMAIL`,
+`SEMANTIC_SCHOLAR_API_KEY` / `RND_S2_API_KEY`,
+`OPENALEX_API_KEY` / `RND_OPENALEX_API_KEY`, `RND_OPENALEX_EMAIL` (Unpaywall),
 `RND_DEFAULT_MODEL`, `RND_ENABLE_MOCK=1`, `RND_CONFIG_DIR`, `RND_DATA_DIR`,
 `RND_DB`, `RND_CONFIG`. `RND_PROJECT` (project ID or path) picks the project
 for CLI commands when `-p/--project` is omitted, and is the default project for
@@ -90,7 +94,7 @@ directory is used.
 | Source | Auth | What it provides |
 |---|---|---|
 | **Semantic Scholar Graph API** | optional free key | search, paper details, citations (with contexts), references, recommendations, TLDRs. Without a key the shared unauthenticated pool frequently returns HTTP 429; a free key raises your limit to 1 request/second |
-| **OpenAlex** | none (`mailto` optional) | broad open metadata, abstract reconstruction, OA PDF links, citations/related works fallbacks, polite pool with `RND_OPENALEX_EMAIL` |
+| **OpenAlex** | optional free key, recommended | broad open metadata, abstract reconstruction, OA PDF links, citations/related works fallbacks. OpenAlex retired the `mailto` polite pool in February 2026; without a [free key](https://openalex.org/settings/api) only a small daily budget is available |
 | **arXiv** | none | freshest preprints, PDFs |
 
 Search merges and de-duplicates results by DOI / arXiv ID / S2 ID / OpenAlex ID
@@ -108,7 +112,8 @@ configured it is preferred for citations/recommendations; otherwise OpenAlex
 answers first and S2 is the fallback.
 
 Full text: `research_fulltext` / `rnd pdf --text` downloads the open-access PDF
-(S2/OpenAlex/arXiv, Unpaywall fallback when an email is set), stores it under
+(the listed link first, then arXiv, OpenAlex and, when an email is set,
+Unpaywall if that link does not yield a PDF), stores it under
 `~/.local/share/rnd/`, extracts text with `pdftotext` and can return the
 passages that best match a query.
 
@@ -120,7 +125,7 @@ passages that best match a query.
 rnd search "speculative decoding" --source arxiv,openalex --limit 10 [--json] [--fresh]
 rnd paper arxiv:2401.00001            # or DOI, OpenAlex W…, S2 hash, CorpusId, PMID, or a title query
 rnd citations <ref> --limit 20 [--offset N]
-rnd references <ref> --limit 20
+rnd references <ref> --limit 20 [--offset N]
 rnd recommend <ref> --limit 10
 rnd pdf <ref> [-o out.pdf] [--text]
 rnd project add <path> [--name N] | rnd project list | rnd project remove <id-or-path>

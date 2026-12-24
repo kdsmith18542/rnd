@@ -4,11 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/keith/rnd/internal/model"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/keith/rnd/internal/config"
 	"github.com/keith/rnd/internal/store"
@@ -425,5 +430,163 @@ func TestNormalizeSources(t *testing.T) {
 	}
 	if _, err := NormalizeSources([]string{"bogus"}); err == nil {
 		t.Fatal("expected error for unknown source")
+	}
+}
+
+func TestOpenAlexKeyIsSentAsHeader(t *testing.T) {
+	fb := newFakeBackends(t)
+	svc, _ := newTestService(t, fb, "")
+	var auth, query atomic.Value
+	oa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth.Store(r.Header.Get("Authorization"))
+		query.Store(r.URL.RawQuery)
+		w.Header().Set("Retry-After", "36000")
+		http.Error(w, `{"error":"Rate limit exceeded"}`, http.StatusTooManyRequests)
+	}))
+	defer oa.Close()
+	svc.OpenAlexBaseURL = oa.URL
+	sleeps := 0
+	svc.sleepFn = func(context.Context, time.Duration) error { sleeps++; return nil }
+	if _, err := svc.cfg.Update(func(c *config.Config) error {
+		c.OpenAlexAPIKey, c.OpenAlexEmail = "oa-secret", "me@example.org"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := svc.openalexSearch(context.Background(), "x", 5, true)
+	if err == nil || !strings.Contains(err.Error(), "OpenAlex API key") || strings.Contains(err.Error(), "oa-secret") {
+		t.Fatalf("err = %v", err)
+	}
+	if auth.Load() != "Bearer oa-secret" {
+		t.Fatalf("authorization = %v", auth.Load())
+	}
+	if q := query.Load().(string); strings.Contains(q, "oa-secret") || strings.Contains(q, "example.org") {
+		t.Fatalf("private value in query: %s", q)
+	}
+	if sleeps != 0 {
+		t.Fatalf("retried %d times despite a 10 h Retry-After", sleeps)
+	}
+}
+
+func TestOpenAlexPaging(t *testing.T) {
+	fb := newFakeBackends(t)
+	svc, _ := newTestService(t, fb, "")
+	const total = 130
+	work := func(n int) map[string]any {
+		return workJSON(fmt.Sprintf("W%d", 1000+n), fmt.Sprintf("Paper number %d", n), "", "", "", 2020, 1, nil, nil, nil)
+	}
+	var refs []string
+	for i := range total {
+		refs = append(refs, fmt.Sprintf("https://openalex.org/W%d", 1000+i))
+	}
+	oa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		var out []map[string]any
+		switch filter := q.Get("filter"); {
+		case r.URL.Path == "/works/W1":
+			_ = json.NewEncoder(w).Encode(workJSON("W1", "Root", "", "", "", 2020, 1, refs, nil, nil))
+			return
+		case strings.HasPrefix(filter, "cites:"):
+			per, _ := strconv.Atoi(q.Get("per-page"))
+			page := max(1, func() int { n, _ := strconv.Atoi(q.Get("page")); return n }())
+			for i := (page - 1) * per; i < min(page*per, total); i++ {
+				out = append(out, work(i))
+			}
+		case strings.HasPrefix(filter, "openalex_id:"):
+			for _, id := range strings.Split(strings.TrimPrefix(filter, "openalex_id:"), "|") {
+				n, _ := strconv.Atoi(strings.TrimPrefix(id, "W"))
+				out = append(out, work(n-1000))
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": out})
+	}))
+	defer oa.Close()
+	svc.OpenAlexBaseURL = oa.URL
+	ctx := context.Background()
+	for _, c := range []struct{ limit, offset, want int }{
+		{20, 0, 20}, {20, 20, 20}, {20, 7, 20}, {100, 0, 100}, {50, 100, 30}, {20, 125, 5}, {20, 500, 0},
+	} {
+		for kind, fetch := range map[string]func(context.Context, string, int, int, bool) (*RelatedResult, error){
+			"citations": svc.Citations, "references": svc.References,
+		} {
+			res, err := fetch(ctx, "openalex:W1", c.limit, c.offset, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Items) != c.want {
+				t.Fatalf("%s limit=%d offset=%d: %d items, want %d", kind, c.limit, c.offset, len(res.Items), c.want)
+			}
+			for i, it := range res.Items {
+				if want := fmt.Sprintf("Paper number %d", c.offset+i); it.Paper.Title != want {
+					t.Fatalf("%s limit=%d offset=%d item %d = %q, want %q", kind, c.limit, c.offset, i, it.Paper.Title, want)
+				}
+			}
+		}
+	}
+}
+
+func TestMergePapersJoinsBridgedEntries(t *testing.T) {
+	lists := map[string][]*model.Paper{
+		"s2":       {{Title: "Published title of it", DOI: "10.1/x"}},
+		"openalex": {{Title: "Preprint name of it", ArxivID: "2401.00009"}, {Title: "Another paper", DOI: "10.1/y"}},
+		"arxiv":    {{Title: "Third spelling of it", DOI: "10.1/x", ArxivID: "2401.00009"}},
+	}
+	got := mergePapers(lists, AllSources, 10)
+	if len(got) != 2 || got[0].DOI != "10.1/x" || got[0].ArxivID != "2401.00009" {
+		t.Fatalf("merged = %+v", got)
+	}
+}
+
+func TestPaperDetailsFetchesMissingAbstractOnce(t *testing.T) {
+	fb := newFakeBackends(t)
+	svc, st := newTestService(t, fb, "")
+	if _, err := st.SavePaper(&model.Paper{Title: "Shared Paper", ArxivID: "2401.00001"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := svc.PaperDetails(context.Background(), "arxiv:2401.00001", false)
+	if err != nil || p.Abstract != "arxiv abstract" {
+		t.Fatalf("details = %+v, %v", p, err)
+	}
+	// When no source has one, the lookup is not repeated.
+	if _, err := st.SavePaper(&model.Paper{Title: "No abstract", S2ID: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := svc.PaperDetails(context.Background(), "s2:none", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := fb.arxivCount.Load() + fb.oaCount.Load() + fb.s2Count.Load(); n != 1 {
+		t.Fatalf("upstream calls = %d, want 1", n)
+	}
+}
+
+func TestFetchPDFFallsBackToArxiv(t *testing.T) {
+	fb := newFakeBackends(t)
+	svc, st := newTestService(t, fb, "")
+	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/arxiv/2401.00055" {
+			fmt.Fprint(w, "%PDF-1.4 fake body")
+			return
+		}
+		fmt.Fprint(w, "<html>landing page</html>")
+	}))
+	defer files.Close()
+	svc.ArxivPDFBaseURL = files.URL + "/arxiv"
+	if _, err := st.SavePaper(&model.Paper{Title: "Blocked", ArxivID: "2401.00055", PDFURL: files.URL + "/publisher"}); err != nil {
+		t.Fatal(err)
+	}
+	path, p, err := svc.DownloadPDF(context.Background(), "arxiv:2401.00055", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PDFURL != files.URL+"/arxiv/2401.00055" {
+		t.Fatalf("pdf url = %s", p.PDFURL)
+	}
+	if raw, _ := os.ReadFile(path); !strings.HasPrefix(string(raw), "%PDF-") {
+		t.Fatalf("content = %q", raw)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*.tmp")); len(left) != 0 {
+		t.Fatalf("temp files left behind: %v", left)
 	}
 }

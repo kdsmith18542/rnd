@@ -1,3 +1,4 @@
+import { authHeaders } from './api';
 import type { RndEvent } from './types';
 
 type Listener = (ev: RndEvent) => void;
@@ -19,7 +20,7 @@ async function loop(signal: AbortSignal) {
   while (!signal.aborted) {
     try {
       const res = await fetch('/api/events', {
-        headers: { Accept: 'text/event-stream' },
+        headers: { Accept: 'text/event-stream', ...authHeaders() },
         cache: 'no-store',
         signal,
       });

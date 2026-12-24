@@ -22,6 +22,7 @@ const (
 // environment overrides applied (see Manager).
 type Config struct {
 	S2APIKey          string              `json:"semantic_scholar_api_key,omitempty"`
+	OpenAlexAPIKey    string              `json:"openalex_api_key,omitempty"`
 	OpenAlexEmail     string              `json:"openalex_email,omitempty"`
 	OpenCodeAPIKey    string              `json:"opencode_api_key,omitempty"`
 	OpenRouterAPIKey  string              `json:"openrouter_api_key,omitempty"`
@@ -76,6 +77,7 @@ func applyEnv(c *Config) {
 		}
 	}
 	set(&c.S2APIKey, "RND_S2_API_KEY", "SEMANTIC_SCHOLAR_API_KEY")
+	set(&c.OpenAlexAPIKey, "RND_OPENALEX_API_KEY", "OPENALEX_API_KEY")
 	set(&c.OpenAlexEmail, "RND_OPENALEX_EMAIL")
 	set(&c.OpenCodeAPIKey, "OPENCODE_API_KEY")
 	set(&c.OpenRouterAPIKey, "OPENROUTER_API_KEY")
@@ -235,6 +237,7 @@ func MaskSecret(s string) string {
 // ValidConfigKeys lists keys accepted by `rnd config set/get`.
 var ValidConfigKeys = []string{
 	"semantic_scholar_api_key",
+	"openalex_api_key",
 	"openalex_email",
 	"opencode_api_key",
 	"openrouter_api_key",
@@ -251,6 +254,7 @@ var ValidConfigKeys = []string{
 
 var secretKeys = map[string]bool{
 	"semantic_scholar_api_key": true,
+	"openalex_api_key":         true,
 	"opencode_api_key":         true,
 	"openrouter_api_key":       true,
 	"mimo_api_key":             true,
@@ -266,6 +270,8 @@ func SetKey(c *Config, key, value string) error {
 	switch key {
 	case "semantic_scholar_api_key":
 		c.S2APIKey = value
+	case "openalex_api_key":
+		c.OpenAlexAPIKey = value
 	case "openalex_email":
 		c.OpenAlexEmail = value
 	case "opencode_api_key":
@@ -306,6 +312,8 @@ func GetKey(c *Config, key string, reveal bool) (string, error) {
 	switch key {
 	case "semantic_scholar_api_key":
 		v = c.S2APIKey
+	case "openalex_api_key":
+		v = c.OpenAlexAPIKey
 	case "openalex_email":
 		v = c.OpenAlexEmail
 	case "opencode_api_key":

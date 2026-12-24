@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -788,5 +790,29 @@ func TestCompactionTriggersAndSummarizes(t *testing.T) {
 	updated, _ := env.store.GetSession(sess.ID)
 	if updated.Summary == "" || updated.SummaryUpto == 0 {
 		t.Fatalf("summary not persisted: %+v", updated)
+	}
+}
+
+func TestLimitedWriterReportsFullWrites(t *testing.T) {
+	var buf bytes.Buffer
+	n, err := io.Copy(&limitedWriter{w: &buf, n: 10}, strings.NewReader(strings.Repeat("x", 100)))
+	if err != nil || n != 100 || buf.Len() != 10 {
+		t.Fatalf("n=%d err=%v kept=%d", n, err, buf.Len())
+	}
+}
+
+func TestFallbackSearchStaysInsideProject(t *testing.T) {
+	env := newTestEnv(t)
+	if err := os.Symlink(filepath.Join(env.rootDir, "secret.txt"), filepath.Join(env.projectDir, "link.txt")); err != nil {
+		t.Skip(err)
+	}
+	tb := NewToolbox(env.store, env.research)
+	tc := &ToolContext{Ctx: context.Background(), Project: env.project}
+	res, err := tb.fallbackSearch(tc, env.projectDir, ".", "TOPSECRET", "", false, false, 10)
+	if err != nil || strings.Contains(res.Output, "link.txt") {
+		t.Fatalf("symlink followed: %+v, %v", res, err)
+	}
+	if res, err = tb.fallbackSearch(tc, env.projectDir, ".", "retrieval", "", false, false, 10); err != nil || !strings.Contains(res.Output, "docs/notes.md:2:") {
+		t.Fatalf("regular match missing: %+v, %v", res, err)
 	}
 }

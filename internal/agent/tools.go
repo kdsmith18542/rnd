@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/keith/rnd/internal/llm"
@@ -244,7 +245,7 @@ func (tb *Toolbox) researchPaperTool() *Tool {
 			if strings.TrimSpace(a.PaperID) == "" {
 				return nil, errors.New("paper_id is required")
 			}
-			p, err := tb.Research.GetPaper(tc.Ctx, a.PaperID, false)
+			p, err := tb.Research.PaperDetails(tc.Ctx, a.PaperID, false)
 			if err != nil {
 				return nil, err
 			}
@@ -983,6 +984,9 @@ func (tb *Toolbox) projectReadTool() *Tool {
 			if st.IsDir() {
 				return nil, fmt.Errorf("%s is a directory; use project_files to list its contents", rel)
 			}
+			if !st.Mode().IsRegular() {
+				return nil, fmt.Errorf("%s is not a regular file", rel)
+			}
 			const maxFile = 2 << 20
 			if st.Size() > maxFile {
 				return nil, fmt.Errorf("%s is %.1f MB (too large; use project_search or read a subset)", rel, float64(st.Size())/(1<<20))
@@ -1087,7 +1091,7 @@ func (tb *Toolbox) projectSearchTool() *Tool {
 					cmdArgs = append(cmdArgs, "-g", a.Glob)
 				}
 				cmdArgs = append(cmdArgs, "-e", a.Pattern, "--", searchPath)
-				cctx, cancel := context.WithTimeout(tc.Ctx, 20*1e9)
+				cctx, cancel := context.WithTimeout(tc.Ctx, 20*time.Second)
 				defer cancel()
 				cmd := exec.CommandContext(cctx, bin, cmdArgs...)
 				cmd.Dir = root
@@ -1120,16 +1124,22 @@ type limitedWriter struct {
 	n int
 }
 
+// Write keeps the first n bytes and discards the rest. It always reports the
+// full input as written: a short count makes os/exec fail with ErrShortWrite.
 func (l *limitedWriter) Write(p []byte) (int, error) {
+	total := len(p)
 	if l.n <= 0 {
-		return len(p), nil
+		return total, nil
 	}
 	if len(p) > l.n {
 		p = p[:l.n]
 	}
 	n, err := l.w.Write(p)
 	l.n -= n
-	return len(p), err
+	if err != nil {
+		return n, err
+	}
+	return total, nil
 }
 
 func (tb *Toolbox) formatSearchMatches(raw string, max int) *ToolResult {
@@ -1181,7 +1191,10 @@ func (tb *Toolbox) fallbackSearch(tc *ToolContext, root, searchPath, pattern, gl
 	base := filepath.Join(root, filepath.FromSlash(searchPath))
 	var lines []string
 	total := 0
-	_ = filepath.WalkDir(base, func(path string, d fs.DirEntry, werr error) error {
+	walkErr := filepath.WalkDir(base, func(path string, d fs.DirEntry, werr error) error {
+		if err := tc.Ctx.Err(); err != nil {
+			return err
+		}
 		if werr != nil {
 			return nil
 		}
@@ -1199,8 +1212,9 @@ func (tb *Toolbox) fallbackSearch(tc *ToolContext, root, searchPath, pattern, gl
 		if gre != nil && !gre.MatchString(relSlash) && !gre.MatchString(filepath.Base(relSlash)) {
 			return nil
 		}
+		// Skip symlinks (they can point outside the project) and special files.
 		info, err := d.Info()
-		if err != nil || info.Size() > 2<<20 {
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 2<<20 {
 			return nil
 		}
 		raw, err := os.ReadFile(path)
@@ -1217,6 +1231,9 @@ func (tb *Toolbox) fallbackSearch(tc *ToolContext, root, searchPath, pattern, gl
 		}
 		return nil
 	})
+	if walkErr != nil {
+		return nil, walkErr
+	}
 	out := map[string]any{"count": len(lines), "total_matches": total, "lines": lines}
 	if total > len(lines) {
 		out["truncated"] = true

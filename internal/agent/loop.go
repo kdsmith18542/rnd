@@ -538,7 +538,8 @@ func buildTranscript(prevSummary string, msgs []*model.Message) string {
 	}
 	s := b.String()
 	if len(s) > 60000 {
-		s = s[:18000] + "\n\n…[middle of transcript trimmed]…\n\n" + s[len(s)-40000:]
+		// Byte cuts can split a multi-byte character; drop the broken halves.
+		s = strings.ToValidUTF8(s[:18000], "") + "\n\n…[middle of transcript trimmed]…\n\n" + strings.ToValidUTF8(s[len(s)-40000:], "")
 	}
 	return s
 }

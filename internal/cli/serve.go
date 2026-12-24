@@ -16,6 +16,7 @@ func newServeCmd(gui bool) *cobra.Command {
 	var host string
 	var port int
 	var noAuth, noOpen bool
+	var allowHosts []string
 	use, short := "serve", "Start the local API + web UI server (no browser)"
 	if gui {
 		use, short = "gui", "Start the local R&D workbench and open it in your browser"
@@ -34,6 +35,7 @@ func newServeCmd(gui bool) *cobra.Command {
 			runner := agent.NewRunner(rt.Store, rt.Research, rt.Registry, rt.Cfg, rt.Hub)
 			app := server.NewApp(rt.Cfg, rt.Store, rt.Research, rt.Registry, rt.Hub, runner)
 			app.NoAuth = noAuth
+			app.AllowedHosts = append([]string{host}, allowHosts...)
 
 			ln, err := server.Listen(host, strconv.Itoa(port))
 			if err != nil && !cmd.Flags().Changed("port") && port != 0 {
@@ -74,6 +76,7 @@ func newServeCmd(gui bool) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&host, "host", "127.0.0.1", "Interface to bind (keep 127.0.0.1 for local-only access)")
+	cmd.Flags().StringSliceVar(&allowHosts, "allow-host", nil, "Extra host name accepted in the Host header, e.g. behind a reverse proxy (repeatable)")
 	cmd.Flags().IntVar(&port, "port", 8765, "Port to listen on (0 = random free port)")
 	if gui {
 		cmd.Flags().BoolVar(&noOpen, "no-open", false, "Do not open the browser automatically")

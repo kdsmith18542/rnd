@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -505,4 +506,116 @@ func TestDocuments(t *testing.T) {
 		t.Fatal("kind normalization wrong")
 	}
 	_ = fmt.Sprint(docs)
+}
+
+func TestOpenPrunesExpiredCache(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cache.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.CacheSet("old", "v", -time.Minute)
+	_ = st.CacheSet("live", "v", time.Hour)
+	st.Close()
+	if st, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if n, _ := st.CacheStats(); n != 1 {
+		t.Fatalf("entries after reopen = %d, want 1", n)
+	}
+	if _, ok := st.CacheGet("live"); !ok {
+		t.Fatal("live entry was pruned")
+	}
+}
+
+func TestReserveRateSlotConcurrentStores(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rates.db")
+	const stores, each = 4, 5
+	waits := make(chan time.Duration, stores*each)
+	var wg sync.WaitGroup
+	start := time.Now()
+	for range stores {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range each {
+				w := st.ReserveRateSlot("s", time.Minute)
+				waits <- time.Since(start) + w
+			}
+		}()
+	}
+	wg.Wait()
+	close(waits)
+	// Every caller must land in its own one-minute slot.
+	seen := map[int]bool{}
+	for at := range waits {
+		slot := int((at + 30*time.Second) / time.Minute)
+		if seen[slot] {
+			t.Fatalf("slot %d handed out twice", slot)
+		}
+		seen[slot] = true
+	}
+}
+
+func TestSavePaperJoinsDuplicateRecords(t *testing.T) {
+	st := newTestStore(t)
+	pr, err := st.CreateProject(t.TempDir(), "P")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.CreateProject(t.TempDir(), "Q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same paper, first seen under two unrelated identifiers.
+	byDOI := &model.Paper{Title: "Dup", DOI: "10.1/dup"}
+	byArxiv := &model.Paper{Title: "Dup", ArxivID: "2401.00077", Abstract: "zebrafish"}
+	for _, p := range []*model.Paper{byDOI, byArxiv} {
+		if _, err := st.SavePaper(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(st.AddToLibrary(pr.ID, byDOI.ID, "", "alpha"))
+	must(st.AddToLibrary(pr.ID, byArxiv.ID, "cited", "beta,alpha"))
+	must(st.AddToLibrary(other.ID, byArxiv.ID, "reading", "gamma"))
+	_, err = st.AddNote(pr.ID, byDOI.ID, "note one")
+	must(err)
+	_, err = st.AddNote(pr.ID, byArxiv.ID, "note two")
+	must(err)
+
+	// A record carrying both identifiers proves they are one paper.
+	id, err := st.SavePaper(&model.Paper{Title: "Dup", DOI: "10.1/dup", ArxivID: "2401.00077"})
+	must(err)
+	for _, alias := range []string{byDOI.ID, byArxiv.ID} {
+		if p, err := st.GetPaperByAlias(alias); err != nil || p.ID != id || p.Abstract != "zebrafish" {
+			t.Fatalf("alias %s = %+v, %v", alias, p, err)
+		}
+	}
+	items, err := st.ListLibrary(pr.ID)
+	must(err)
+	if len(items) != 1 || len(items[0].Notes) != 2 || len(items[0].Tags) != 2 || items[0].Status != "cited" {
+		t.Fatalf("library = %+v", items)
+	}
+	items, err = st.ListLibrary(other.ID)
+	must(err)
+	if len(items) != 1 || items[0].Paper.ID != id || items[0].Status != "reading" {
+		t.Fatalf("other library = %+v", items)
+	}
+	hits, err := st.SearchLibrary(pr.ID, "zebrafish", 10)
+	must(err)
+	if len(hits) != 1 || hits[0].Paper.ID != id {
+		t.Fatalf("search = %+v", hits)
+	}
 }

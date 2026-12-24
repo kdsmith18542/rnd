@@ -309,9 +309,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, h ChatHandle
 			return nil, fmt.Errorf("%s: read response: %w", p.name, rerr)
 		}
 		if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("data:")) {
-			if res, serr := parseSSEStream(p.id, bytes.NewReader(raw), h); serr == nil {
-				return res, nil
-			}
+			return parseSSEStream(p.id, bytes.NewReader(raw), h)
 		}
 		return parseCompletionJSON(p.id, raw, h)
 	}
@@ -556,6 +554,12 @@ func parseSSEStream(provider string, r io.Reader, h ChatHandler) (*ChatResult, e
 		if err := process(); err != nil {
 			return nil, err
 		}
+	}
+	if !done && acc.finish == "" {
+		// Neither [DONE] nor a finish_reason: the connection dropped mid-reply.
+		// Treating it as complete would store a cut-off answer or run a tool call
+		// with partial arguments.
+		return nil, &APIError{Provider: provider, Message: "the response stream ended before the reply was complete; try again"}
 	}
 	return acc.result(), nil
 }

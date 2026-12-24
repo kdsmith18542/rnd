@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,7 @@ CREATE TABLE IF NOT EXISTS api_cache (
 	expires_at INTEGER NOT NULL,
 	created_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_api_cache_expires ON api_cache(expires_at);
 CREATE TABLE IF NOT EXISTS rate_limits (
 	source TEXT PRIMARY KEY,
 	next_at INTEGER NOT NULL
@@ -71,6 +73,7 @@ CREATE TABLE IF NOT EXISTS notes (
 	body TEXT NOT NULL,
 	created_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_notes_paper ON notes(project_id, paper_id, id);
 CREATE TABLE IF NOT EXISTS sessions (
 	id TEXT PRIMARY KEY,
 	project_id TEXT NOT NULL,
@@ -152,6 +155,8 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	st := &Store{db: db}
+	// Expired responses are otherwise only removed when the same key is read again.
+	_, _ = db.Exec(`DELETE FROM api_cache WHERE expires_at < ?`, time.Now().UnixMilli())
 	st.syncFTSIndexes()
 	return st, nil
 }
@@ -220,20 +225,17 @@ func (s *Store) CacheStats() (entries int, bytes int64) {
 // live in SQLite so repeated CLI invocations (separate processes) share the
 // same per-source spacing instead of each starting with a fresh burst.
 func (s *Store) ReserveRateSlot(source string, interval time.Duration) time.Duration {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := time.Now().UnixMilli()
-	var next int64
-	_ = s.db.QueryRow(`SELECT next_at FROM rate_limits WHERE source=?`, source).Scan(&next)
-	slot := now
-	if next > slot {
-		slot = next
+	step := interval.Milliseconds()
+	// One statement, so two processes can never read the same slot.
+	var nextAt int64
+	err := s.db.QueryRow(`INSERT INTO rate_limits(source, next_at) VALUES(?1, ?2 + ?3)
+		ON CONFLICT(source) DO UPDATE SET next_at = MAX(next_at, ?2) + ?3
+		RETURNING next_at`, source, now, step).Scan(&nextAt)
+	if err != nil {
+		return interval // cannot coordinate: pace conservatively
 	}
-	wait := time.Duration(slot-now) * time.Millisecond
-	nextAt := slot + interval.Milliseconds()
-	_, _ = s.db.Exec(`INSERT INTO rate_limits(source, next_at) VALUES(?,?)
-		ON CONFLICT(source) DO UPDATE SET next_at=excluded.next_at`, source, nextAt)
-	return wait
+	return time.Duration(nextAt-step-now) * time.Millisecond
 }
 
 // ---- Papers ----
@@ -255,12 +257,27 @@ func (s *Store) SavePaper(p *model.Paper) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	target := ""
+	// A record can carry identifiers of papers that were stored separately so
+	// far (say one by DOI, one by arXiv ID). They are the same paper: keep one,
+	// preferring a record that a library already references.
+	var known []string
 	for _, a := range aliases {
 		var pid string
-		if err := s.db.QueryRow(`SELECT paper_id FROM paper_aliases WHERE alias=?`, a).Scan(&pid); err == nil && pid != "" {
-			target = pid
-			break
+		if err := s.db.QueryRow(`SELECT paper_id FROM paper_aliases WHERE alias=?`, a).Scan(&pid); err == nil && pid != "" && !slices.Contains(known, pid) {
+			known = append(known, pid)
+		}
+	}
+	target := ""
+	if len(known) > 0 {
+		target = known[0]
+	}
+	if len(known) > 1 {
+		for _, id := range known {
+			var n int
+			if s.db.QueryRow(`SELECT COUNT(*) FROM project_papers WHERE paper_id=?`, id).Scan(&n) == nil && n > 0 {
+				target = id
+				break
+			}
 		}
 	}
 	if target == "" {
@@ -286,6 +303,19 @@ func (s *Store) SavePaper(p *model.Paper) (string, error) {
 	} else {
 		model.MergeInto(merged, p)
 	}
+	var absorbed []string
+	for _, id := range known {
+		if id == target {
+			continue
+		}
+		absorbed = append(absorbed, id)
+		if raw, err := s.getPaperRaw(id); err == nil {
+			var other model.Paper
+			if json.Unmarshal([]byte(raw), &other) == nil {
+				model.MergeInto(merged, &other)
+			}
+		}
+	}
 	merged.ID = target
 
 	data, err := json.Marshal(merged)
@@ -296,6 +326,11 @@ func (s *Store) SavePaper(p *model.Paper) (string, error) {
 		ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at`,
 		target, string(data), time.Now().UnixMilli()); err != nil {
 		return "", err
+	}
+	for _, id := range absorbed {
+		if err := s.absorbPaper(id, target); err != nil {
+			return "", fmt.Errorf("merge duplicate paper %s into %s: %w", id, target, err)
+		}
 	}
 	allAliases := model.Aliases(merged)
 	for _, a := range aliases {
@@ -328,6 +363,40 @@ func (s *Store) SavePaper(p *model.Paper) (string, error) {
 	*p = *merged
 	p.ID = target
 	return target, nil
+}
+
+// absorbPaper moves everything attached to a duplicate paper record (library
+// entries, notes, aliases) onto another record and removes the duplicate. The
+// old ID keeps resolving as an alias.
+func (s *Store) absorbPaper(from, into string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		// Both records in the same project: combine tags, keep the triaged status.
+		`UPDATE project_papers AS d SET
+			status = CASE WHEN d.status='inbox' THEN f.status ELSE d.status END,
+			tags = TRIM(d.tags || ',' || f.tags, ','),
+			added_at = MIN(d.added_at, f.added_at)
+			FROM project_papers AS f
+			WHERE f.paper_id=?1 AND d.paper_id=?2 AND d.project_id=f.project_id`,
+		`INSERT OR IGNORE INTO project_papers(project_id, paper_id, status, tags, added_at)
+			SELECT project_id, ?2, status, tags, added_at FROM project_papers WHERE paper_id=?1`,
+		`DELETE FROM project_papers WHERE paper_id=?1 AND ?2<>''`,
+		`UPDATE notes SET paper_id=?2 WHERE paper_id=?1`,
+		`DELETE FROM library_fts WHERE paper_id=?1 AND ?2<>''`,
+		`UPDATE paper_aliases SET paper_id=?2 WHERE paper_id=?1`,
+		`INSERT INTO paper_aliases(alias, paper_id) VALUES(?1, ?2)
+			ON CONFLICT(alias) DO UPDATE SET paper_id=excluded.paper_id`,
+		`DELETE FROM papers WHERE id=?1 AND ?2<>''`,
+	} {
+		if _, err := tx.Exec(q, from, into); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) getPaperRaw(id string) (string, error) {
@@ -656,9 +725,12 @@ func (s *Store) ListLibrary(projectID string) ([]*model.LibraryItem, error) {
 	// Close the result set before issuing follow-up queries: the store uses a
 	// single SQLite connection, so nested queries while rows are open would block.
 	rows.Close()
+	notes, err := s.projectNotes(projectID)
+	if err != nil {
+		return nil, err
+	}
 	for _, it := range items {
-		notes, _ := s.ListNotes(projectID, it.Paper.ID)
-		it.Notes = notes
+		it.Notes = notes[it.Paper.ID]
 	}
 	return items, nil
 }
@@ -717,6 +789,26 @@ func (s *Store) ListNotes(projectID, paperID string) ([]model.Note, error) {
 		n.PaperID = paperID
 		n.CreatedAt = fromMS(created)
 		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// projectNotes loads every note of a project in one query, grouped by paper.
+func (s *Store) projectNotes(projectID string) (map[string][]model.Note, error) {
+	rows, err := s.db.Query(`SELECT id, paper_id, body, created_at FROM notes WHERE project_id=? ORDER BY id ASC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]model.Note{}
+	for rows.Next() {
+		n := model.Note{ProjectID: projectID}
+		var created int64
+		if err := rows.Scan(&n.ID, &n.PaperID, &n.Body, &created); err != nil {
+			return nil, err
+		}
+		n.CreatedAt = fromMS(created)
+		out[n.PaperID] = append(out[n.PaperID], n)
 	}
 	return out, rows.Err()
 }

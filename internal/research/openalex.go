@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -182,19 +184,21 @@ func (w *oaWork) toModel() *model.Paper {
 	return out
 }
 
-func (s *Service) oaAddMailto(q url.Values) {
-	if email := strings.TrimSpace(s.cfg.Get().OpenAlexEmail); email != "" {
-		q.Set("mailto", email)
+// oaHeaders authenticates OpenAlex calls. The key goes in a header rather than
+// the api_key query parameter so it cannot leak through URLs in error messages.
+func (s *Service) oaHeaders() map[string]string {
+	if key := strings.TrimSpace(s.cfg.Get().OpenAlexAPIKey); key != "" {
+		return map[string]string{"Authorization": "Bearer " + key}
 	}
+	return nil
 }
 
 func (s *Service) oaGet(ctx context.Context, path string, q url.Values, cacheKey string, ttl time.Duration, fresh bool) ([]byte, error) {
-	s.oaAddMailto(q)
 	u := s.OpenAlexBaseURL + path
 	if enc := q.Encode(); enc != "" {
 		u += "?" + enc
 	}
-	return s.getCached(ctx, "openalex", u, nil, cacheKey, ttl, fresh)
+	return s.getCached(ctx, "openalex", u, s.oaHeaders(), cacheKey, ttl, fresh)
 }
 
 func (s *Service) openalexSearch(ctx context.Context, query string, limit int, fresh bool) ([]*model.Paper, error) {
@@ -305,13 +309,32 @@ func (s *Service) openalexBatch(ctx context.Context, ids []string, fresh bool) (
 	return out, nil
 }
 
+// openalexCitations returns citing works [offset, offset+limit). OpenAlex only
+// pages in multiples of the page size, so an unaligned offset spans two pages.
 func (s *Service) openalexCitations(ctx context.Context, workID string, limit, offset int, fresh bool) ([]model.Citation, error) {
+	page, skip := offset/limit+1, offset%limit
+	out, err := s.openalexCitationsPage(ctx, workID, limit, page, fresh)
+	if err != nil || skip == 0 {
+		return out, err
+	}
+	full := len(out) == limit
+	out = out[min(skip, len(out)):]
+	if full {
+		next, err := s.openalexCitationsPage(ctx, workID, limit, page+1, fresh)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, next[:min(skip, len(next))]...)
+	}
+	return out, nil
+}
+
+func (s *Service) openalexCitationsPage(ctx context.Context, workID string, limit, page int, fresh bool) ([]model.Citation, error) {
 	q := url.Values{}
 	q.Set("filter", "cites:"+workID)
 	q.Set("per-page", strconv.Itoa(limit))
 	q.Set("sort", "cited_by_count:desc")
 	q.Set("select", oaSelect)
-	page := offset/limit + 1
 	if page > 1 {
 		q.Set("page", strconv.Itoa(page))
 	}
@@ -355,20 +378,18 @@ func (s *Service) openalexWork(ctx context.Context, workID string, fresh bool) (
 	return &w, nil
 }
 
-func (s *Service) openalexReferences(ctx context.Context, workID string, limit int, fresh bool) ([]model.Citation, error) {
+func (s *Service) openalexReferences(ctx context.Context, workID string, limit, offset int, fresh bool) ([]model.Citation, error) {
 	w, err := s.openalexWork(ctx, workID, fresh)
 	if err != nil {
 		return nil, err
 	}
 	refs := w.ReferencedWorks
-	if len(refs) == 0 {
-		return []model.Citation{}, nil
-	}
+	refs = refs[min(max(offset, 0), len(refs)):]
 	if limit > 0 && len(refs) > limit {
 		refs = refs[:limit]
 	}
-	if len(refs) > 50 {
-		refs = refs[:50]
+	if len(refs) == 0 {
+		return []model.Citation{}, nil
 	}
 	ids := make([]string, 0, len(refs))
 	for _, r := range refs {
@@ -376,9 +397,13 @@ func (s *Service) openalexReferences(ctx context.Context, workID string, limit i
 			ids = append(ids, id)
 		}
 	}
-	batch, err := s.openalexBatch(ctx, ids, fresh)
-	if err != nil {
-		return nil, err
+	batch := map[string]*model.Paper{}
+	for chunk := range slices.Chunk(ids, 50) { // openalexBatch resolves at most 50
+		part, err := s.openalexBatch(ctx, chunk, fresh)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(batch, part)
 	}
 	out := make([]model.Citation, 0, len(ids))
 	for _, id := range ids {

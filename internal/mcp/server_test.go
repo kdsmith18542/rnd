@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/keith/rnd/internal/config"
 	"github.com/keith/rnd/internal/model"
@@ -359,4 +362,22 @@ func TestSearchLibraryAndSearchDocumentsTools(t *testing.T) {
 type toolCallResult struct {
 	Text  string
 	IsErr bool
+}
+
+func TestServeStopsOnCancelWhileIdle(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	in, feed := io.Pipe() // stdin that stays open and silent
+	defer feed.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, in, io.Discard) }()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve kept blocking on stdin after cancellation")
+	}
 }

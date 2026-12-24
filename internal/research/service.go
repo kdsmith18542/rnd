@@ -25,6 +25,7 @@ const (
 	DefaultS2RecBaseURL    = "https://api.semanticscholar.org/recommendations/v1"
 	DefaultOpenAlexBaseURL = "https://api.openalex.org"
 	DefaultArxivBaseURL    = "https://export.arxiv.org/api"
+	DefaultArxivPDFBaseURL = "https://arxiv.org/pdf"
 
 	userAgent = "rnd/0.1 (research workbench; https://github.com/keith/rnd)"
 )
@@ -48,6 +49,7 @@ type Service struct {
 	S2RecBaseURL    string
 	OpenAlexBaseURL string
 	ArxivBaseURL    string
+	ArxivPDFBaseURL string
 
 	client  *http.Client
 	dl      *http.Client
@@ -65,6 +67,7 @@ func New(cfg *config.Manager, st *store.Store) *Service {
 		S2RecBaseURL:    DefaultS2RecBaseURL,
 		OpenAlexBaseURL: DefaultOpenAlexBaseURL,
 		ArxivBaseURL:    DefaultArxivBaseURL,
+		ArxivPDFBaseURL: DefaultArxivPDFBaseURL,
 		client:          &http.Client{Timeout: 45 * time.Second},
 		dl:              &http.Client{Timeout: 150 * time.Second},
 		sleepFn:         sleepCtx,
@@ -132,6 +135,9 @@ func (e *HTTPError) Error() string {
 	if e.Source == "s2" && e.StatusCode == 429 {
 		return "s2 rate limited (HTTP 429): the shared unauthenticated pool is exhausted. Add a free Semantic Scholar API key in Settings (1 req/s) — https://www.semanticscholar.org/product/api"
 	}
+	if e.Source == "openalex" && e.StatusCode == 429 {
+		return "openalex rate limited (HTTP 429): the daily budget or request rate is used up. Without an API key the budget is very small; add a free OpenAlex API key in Settings — https://openalex.org/settings/api"
+	}
 	msg := extractErrorMessage(e.Body)
 	base := fmt.Sprintf("%s: HTTP %d", e.Source, e.StatusCode)
 	if msg != "" {
@@ -169,7 +175,7 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return strings.ToValidUTF8(s[:n], "") + "…"
 }
 
 func retryableStatus(code int) bool {
@@ -262,6 +268,9 @@ func (s *Service) doRequest(ctx context.Context, source, rawurl string, headers 
 		lastErr = he
 		if !retryableStatus(resp.StatusCode) {
 			return nil, he
+		}
+		if he.RetryAfter > 30*time.Second {
+			return nil, he // e.g. a spent daily quota: retrying in a few seconds is pointless
 		}
 	}
 	return nil, lastErr

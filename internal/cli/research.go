@@ -167,7 +167,7 @@ func newPaperCmd() *cobra.Command {
 			return withRuntime(func(rt *Runtime) error {
 				ctx, cancel := context.WithTimeout(cmd.Context(), 70*time.Second)
 				defer cancel()
-				p, err := rt.Research.GetPaper(ctx, ref, fresh)
+				p, err := rt.Research.PaperDetails(ctx, ref, fresh)
 				if err != nil {
 					return err
 				}

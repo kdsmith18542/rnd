@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/keith/rnd/internal/config"
 	"github.com/keith/rnd/internal/model"
@@ -102,6 +101,8 @@ func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
 type publicConfig struct {
 	S2KeySet          bool     `json:"semantic_scholar_api_key_set"`
 	S2KeyHint         string   `json:"semantic_scholar_api_key_hint,omitempty"`
+	OpenAlexKeySet    bool     `json:"openalex_api_key_set"`
+	OpenAlexKeyHint   string   `json:"openalex_api_key_hint,omitempty"`
 	OpenAlexEmail     string   `json:"openalex_email"`
 	OpenCodeKeySet    bool     `json:"opencode_api_key_set"`
 	OpenCodeKeyHint   string   `json:"opencode_api_key_hint,omitempty"`
@@ -124,6 +125,8 @@ func (a *App) publicConfig() publicConfig {
 	return publicConfig{
 		S2KeySet:          c.S2APIKey != "",
 		S2KeyHint:         config.MaskSecret(c.S2APIKey),
+		OpenAlexKeySet:    c.OpenAlexAPIKey != "",
+		OpenAlexKeyHint:   config.MaskSecret(c.OpenAlexAPIKey),
 		OpenAlexEmail:     c.OpenAlexEmail,
 		OpenCodeKeySet:    c.OpenCodeAPIKey != "",
 		OpenCodeKeyHint:   config.MaskSecret(c.OpenCodeAPIKey),
@@ -163,6 +166,7 @@ func cleanStringList(in []string) []string {
 func (a *App) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	var u struct {
 		S2APIKey          *string   `json:"semantic_scholar_api_key"`
+		OpenAlexAPIKey    *string   `json:"openalex_api_key"`
 		OpenAlexEmail     *string   `json:"openalex_email"`
 		OpenCodeAPIKey    *string   `json:"opencode_api_key"`
 		OpenRouterAPIKey  *string   `json:"openrouter_api_key"`
@@ -185,6 +189,7 @@ func (a *App) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		set(&c.S2APIKey, u.S2APIKey)
+		set(&c.OpenAlexAPIKey, u.OpenAlexAPIKey)
 		set(&c.OpenAlexEmail, u.OpenAlexEmail)
 		set(&c.OpenCodeAPIKey, u.OpenCodeAPIKey)
 		set(&c.OpenRouterAPIKey, u.OpenRouterAPIKey)
@@ -410,7 +415,7 @@ func (a *App) handlePaper(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	p, err := a.Research.GetPaper(ctx, ref, queryBool(r, "fresh"))
+	p, err := a.Research.PaperDetails(ctx, ref, queryBool(r, "fresh"))
 	if err != nil {
 		respondErr(w, err)
 		return
@@ -497,7 +502,7 @@ func (a *App) handleFulltext(w http.ResponseWriter, r *http.Request) {
 		"pdf_path":  ft.PDFPath,
 		"text":      text,
 		"chars":     ft.Chars,
-		"truncated": ft.Chars > utf8.RuneCountInString(text),
+		"truncated": ft.Chars > max,
 	})
 }
 

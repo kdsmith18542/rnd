@@ -308,3 +308,15 @@ func TestMockProvider(t *testing.T) {
 		t.Fatalf("mock followup = %+v, %v", res2, err)
 	}
 }
+
+func TestTruncatedStreamIsAnError(t *testing.T) {
+	const chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"half an ans\"}}]}\n\n"
+	if res, err := parseSSEStream("p", strings.NewReader(chunk), ChatHandler{}); err == nil {
+		t.Fatalf("cut-off stream accepted: %+v", res)
+	}
+	for _, end := range []string{"data: [DONE]\n\n", "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"} {
+		if res, err := parseSSEStream("p", strings.NewReader(chunk+end), ChatHandler{}); err != nil || res.Content != "half an ans" {
+			t.Fatalf("end %q: %+v, %v", end, res, err)
+		}
+	}
+}

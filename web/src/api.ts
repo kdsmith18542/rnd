@@ -20,6 +20,11 @@ export function errorMessage(err: unknown): string {
   return String(err);
 }
 
+/** Authorization header for API requests (empty when the server runs with --no-auth). */
+export function authHeaders(): Record<string, string> {
+  return TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {};
+}
+
 interface ApiOptions {
   method?: string;
   body?: unknown;
@@ -27,8 +32,7 @@ interface ApiOptions {
 }
 
 export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (TOKEN) headers.Authorization = `Bearer ${TOKEN}`;
+  const headers: Record<string, string> = { Accept: 'application/json', ...authHeaders() };
   let body: BodyInit | undefined;
   if (opts.body !== undefined) {
     headers['Content-Type'] = 'application/json';

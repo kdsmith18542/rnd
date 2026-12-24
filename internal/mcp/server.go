@@ -66,15 +66,37 @@ type toolDef struct {
 // Serve reads JSON-RPC requests from in until EOF or context cancellation and
 // writes responses to out. Nothing else is ever written to out.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
-	reader := bufio.NewReaderSize(in, 64*1024)
 	w := bufio.NewWriter(out)
+	// Read in a goroutine: a blocked stdin read cannot be cancelled, and without
+	// this SIGINT/SIGTERM would be ignored until the client sent another line.
+	type readResult struct {
+		line []byte
+		err  error
+	}
+	lines := make(chan readResult)
+	go func() {
+		reader := bufio.NewReaderSize(in, 64*1024)
+		for {
+			line, err := readLine(reader, 16<<20)
+			select {
+			case lines <- readResult{line, err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
 	for {
+		var line []byte
+		var err error
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		default:
+		case r := <-lines:
+			line, err = r.line, r.err
 		}
-		line, err := readLine(reader, 16<<20)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				if len(strings.TrimSpace(string(line))) > 0 {
@@ -130,7 +152,7 @@ func readLine(r *bufio.Reader, max int) ([]byte, error) {
 func (s *Server) handle(ctx context.Context, raw []byte) ([]byte, bool) {
 	var req rpcRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
-		b, _ := json.Marshal(rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
+		b, _ := json.Marshal(rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: -32700, Message: "parse error"}})
 		return b, true
 	}
 	isNotification := len(req.ID) == 0 || string(req.ID) == "null"
@@ -458,7 +480,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if strings.TrimSpace(a.PaperID) == "" {
 			return "", errors.New("paper_id is required")
 		}
-		p, err := s.Research.GetPaper(ctx, a.PaperID, false)
+		p, err := s.Research.PaperDetails(ctx, a.PaperID, false)
 		if err != nil {
 			return "", err
 		}

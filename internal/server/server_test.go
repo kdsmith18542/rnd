@@ -603,3 +603,67 @@ func TestSSEEventStream(t *testing.T) {
 		t.Fatalf("unauth SSE code = %d", code)
 	}
 }
+
+func TestHostAndOriginChecks(t *testing.T) {
+	s := newTestServer(t, false)
+	s.app.AllowedHosts = []string{"rnd.example.org"}
+	do := func(path, host, origin string) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, s.ts.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+s.token)
+		if host != "" {
+			req.Host = host
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	// DNS rebinding: a foreign name must not get the index page (it embeds the token).
+	for _, host := range []string{"evil.example", "evil.example:8765", "127.0.0.1.evil.example", "localhost.evil.example"} {
+		if code := do("/", host, ""); code != http.StatusForbidden {
+			t.Errorf("host %q: %d, want 403", host, code)
+		}
+	}
+	for _, host := range []string{"", "localhost:8765", "127.0.0.1", "[::1]:8765", "192.168.1.20:8765", "RND.example.org"} {
+		if code := do("/", host, ""); code != http.StatusOK {
+			t.Errorf("host %q: %d, want 200", host, code)
+		}
+	}
+	s.app.NoAuth = true
+	for origin, want := range map[string]int{
+		"https://evil.example":  http.StatusForbidden,
+		"http://93.184.216.34":  http.StatusForbidden,
+		"null":                  http.StatusForbidden,
+		"http://localhost:5173": http.StatusOK, // Vite dev server
+		s.ts.URL:                http.StatusOK,
+	} {
+		if code := do("/api/health", "", origin); code != want {
+			t.Errorf("origin %q: %d, want %d", origin, code, want)
+		}
+	}
+}
+
+func TestSSEAcceptsBearerHeader(t *testing.T) {
+	s := newTestServer(t, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, s.ts.URL+"/api/events", nil)
+	req.Header.Set("Authorization", "Bearer "+s.token) // how web/src/events.ts connects
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+}

@@ -1,6 +1,7 @@
 package research
 
 import (
+	"slices"
 	"sort"
 
 	"github.com/keith/rnd/internal/model"
@@ -45,10 +46,26 @@ func mergePapers(lists map[string][]*model.Paper, order []string, limit int) []*
 			keys := dedupeKeys(p)
 			idx := -1
 			for _, k := range keys {
-				if i, ok := index[k]; ok {
-					idx = i
-					break
+				i, ok := index[k]
+				if !ok || i == idx {
+					continue
 				}
+				if idx < 0 {
+					idx = i
+					continue
+				}
+				// p links two entries that looked distinct so far (one known by
+				// DOI, the other by arXiv ID): fold the later one into the earlier.
+				keep, drop := min(idx, i), max(idx, i)
+				model.MergeInto(entries[keep].paper, entries[drop].paper)
+				entries[keep].score += entries[drop].score
+				entries[drop] = nil
+				for key, at := range index {
+					if at == drop {
+						index[key] = keep
+					}
+				}
+				idx = keep
 			}
 			score := w / float64(rank+3)
 			if idx >= 0 {
@@ -83,6 +100,7 @@ func mergePapers(lists map[string][]*model.Paper, order []string, limit int) []*
 			}
 		}
 	}
+	entries = slices.DeleteFunc(entries, func(e *mergedEntry) bool { return e == nil })
 	sort.SliceStable(entries, func(i, j int) bool {
 		if entries[i].score != entries[j].score {
 			return entries[i].score > entries[j].score

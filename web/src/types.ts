@@ -197,6 +197,8 @@ export interface ProviderUsage {
 export interface PublicConfig {
   semantic_scholar_api_key_set: boolean;
   semantic_scholar_api_key_hint?: string;
+  openalex_api_key_set: boolean;
+  openalex_api_key_hint?: string;
   openalex_email: string;
   opencode_api_key_set: boolean;
   opencode_api_key_hint?: string;

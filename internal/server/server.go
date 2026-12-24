@@ -14,6 +14,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -43,6 +45,9 @@ type App struct {
 
 	Token  string
 	NoAuth bool
+	// AllowedHosts lists extra host names accepted in the Host header (IP
+	// literals, localhost and this machine's own name are always accepted).
+	AllowedHosts []string
 }
 
 func NewApp(cfg *config.Manager, st *store.Store, rs *research.Service, reg *llm.Registry, hub *events.Hub, runner *agent.Runner) *App {
@@ -67,8 +72,16 @@ func (a *App) middleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Frame-Options", "DENY")
+		if !a.hostAllowed(r.Host) {
+			writeErr(w, http.StatusForbidden, "forbidden: unrecognised Host header (use --allow-host to accept this name)")
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
+			if !originAllowed(r) {
+				writeErr(w, http.StatusForbidden, "forbidden: cross-origin request")
+				return
+			}
 			if !a.NoAuth && !a.authorized(r) {
 				writeErr(w, http.StatusUnauthorized, "unauthorized: missing or invalid token")
 				return
@@ -76,6 +89,64 @@ func (a *App) middleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func hostnameOnly(hostport string) string {
+	h := hostport
+	if name, _, err := net.SplitHostPort(hostport); err == nil {
+		h = name
+	}
+	h = strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")
+	return strings.ToLower(strings.TrimSuffix(h, "."))
+}
+
+// hostAllowed guards against DNS rebinding: a web page whose domain is
+// re-pointed at 127.0.0.1 would otherwise be same-origin with this server and
+// could read the API token out of the index page. Such requests always carry
+// the attacker's domain name, so only known names and IP literals are served.
+func (a *App) hostAllowed(hostport string) bool {
+	h := hostnameOnly(hostport)
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if _, err := netip.ParseAddr(h); err == nil {
+		return true
+	}
+	if own, err := os.Hostname(); err == nil && own != "" {
+		own = strings.ToLower(own)
+		if h == own || h == own+".local" {
+			return true
+		}
+	}
+	for _, extra := range a.AllowedHosts {
+		if extra = strings.TrimSpace(extra); extra != "" && h == hostnameOnly(extra) {
+			return true
+		}
+	}
+	return false
+}
+
+// originAllowed rejects API calls made by other websites. This matters most
+// with --no-auth, where no token stands between a web page and the API.
+// Loopback origins stay allowed for the Vite dev server proxy.
+func originAllowed(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	h := hostnameOnly(u.Host)
+	if h == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(h)
+	return err == nil && addr.IsLoopback()
 }
 
 func (a *App) authorized(r *http.Request) bool {
@@ -267,8 +338,6 @@ func OpenBrowser(url string) error {
 	go func() { _ = cmd.Wait() }()
 	return nil
 }
-
-// ServeFrontendFiles exposes an optional override directory? Not needed: assets are embedded.
 
 // GitInfo describes a project's git working tree state (for the UI).
 type GitInfo struct {

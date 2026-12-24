@@ -21,7 +21,7 @@ interface Props {
   onSaved: (cfg: PublicConfig) => void | Promise<void>;
 }
 
-type KeyField = 'opencode' | 'openrouter' | 'mimo' | 's2';
+type KeyField = 'opencode' | 'openrouter' | 'mimo' | 's2' | 'openalex';
 
 const MIMO_PRESETS: { label: string; url: string }[] = [
   { label: 'Singapore (sgp)', url: 'https://token-plan-sgp.xiaomimimo.com/v1' },
@@ -84,9 +84,9 @@ function UsageBar({ percent, status }: { percent: number; status?: string }) {
 }
 
 export default function SettingsView({ config, models, onClose, onSaved }: Props) {
-  const [keys, setKeys] = useState<Record<KeyField, string>>({ opencode: '', openrouter: '', mimo: '', s2: '' });
-  const [touched, setTouched] = useState<Record<KeyField, boolean>>({ opencode: false, openrouter: false, mimo: false, s2: false });
-  const [show, setShow] = useState<Record<KeyField, boolean>>({ opencode: false, openrouter: false, mimo: false, s2: false });
+  const [keys, setKeys] = useState<Record<KeyField, string>>({ opencode: '', openrouter: '', mimo: '', s2: '', openalex: '' });
+  const [touched, setTouched] = useState<Record<KeyField, boolean>>({ opencode: false, openrouter: false, mimo: false, s2: false, openalex: false });
+  const [show, setShow] = useState<Record<KeyField, boolean>>({ opencode: false, openrouter: false, mimo: false, s2: false, openalex: false });
 
   const [openalexEmail, setOpenalexEmail] = useState(config.openalex_email);
   const [opencodeBase, setOpencodeBase] = useState(config.opencode_base_url);
@@ -178,6 +178,7 @@ export default function SettingsView({ config, models, onClose, onSaved }: Props
     if (touched.opencode) payload.opencode_api_key = keys.opencode.trim();
     if (touched.openrouter) payload.openrouter_api_key = keys.openrouter.trim();
     if (touched.mimo) payload.mimo_api_key = keys.mimo.trim();
+    if (touched.openalex) payload.openalex_api_key = keys.openalex.trim();
     if (touched.s2) payload.semantic_scholar_api_key = keys.s2.trim();
 
     const norm = (s: string) => s.trim().replace(/\/+$/, '');
@@ -197,8 +198,8 @@ export default function SettingsView({ config, models, onClose, onSaved }: Props
     setSaving(true);
     try {
       const updated = await api<PublicConfig>('/api/config', { method: 'PUT', body: payload });
-      setKeys({ opencode: '', openrouter: '', mimo: '', s2: '' });
-      setTouched({ opencode: false, openrouter: false, mimo: false, s2: false });
+      setKeys({ opencode: '', openrouter: '', mimo: '', s2: '', openalex: '' });
+      setTouched({ opencode: false, openrouter: false, mimo: false, s2: false, openalex: false });
       await onSaved(updated);
       setSavedFlash(true);
       window.setTimeout(() => void loadUsage(), 400);
@@ -214,6 +215,7 @@ export default function SettingsView({ config, models, onClose, onSaved }: Props
     !touched.openrouter &&
     !touched.mimo &&
     !touched.s2 &&
+    !touched.openalex &&
     openalexEmail.trim() === config.openalex_email &&
     opencodeBase.trim().replace(/\/+$/, '') === config.opencode_base_url &&
     openrouterBase.trim().replace(/\/+$/, '') === config.openrouter_base_url &&
@@ -293,7 +295,7 @@ export default function SettingsView({ config, models, onClose, onSaved }: Props
 
           <section className="settings-section">
             <h3><KeyRound size={15} /> Research sources</h3>
-            <p className="section-desc">Free scholarly APIs used by the CLI, MCP server and analyst. OpenAlex and arXiv work without keys; a free Semantic Scholar key makes S2 reliable.</p>
+            <p className="section-desc">Free scholarly APIs used by the CLI, MCP server and analyst. arXiv works without a key; free OpenAlex and Semantic Scholar keys make those two reliable.</p>
             <div className="provider-card">
               <div className="provider-card-head">
                 <div className="provider-name">Semantic Scholar API key <span className="faint small">(optional, recommended)</span></div>
@@ -304,9 +306,17 @@ export default function SettingsView({ config, models, onClose, onSaved }: Props
             </div>
             <div className="provider-card">
               <div className="provider-card-head">
-                <div className="provider-name">OpenAlex contact email <span className="faint small">(optional)</span></div>
+                <div className="provider-name">OpenAlex API key <span className="faint small">(optional, recommended)</span></div>
+                <span className={`badge ${config.openalex_api_key_set ? 'badge-ok' : 'badge-muted'}`}>{config.openalex_api_key_set ? 'Key saved' : 'Small keyless budget'}</span>
               </div>
-              <p className="provider-desc">Sent as <span className="mono">mailto</span> for OpenAlex's polite pool. Also enables Unpaywall open-access PDF lookups when a paper has no direct PDF link.</p>
+              <p className="provider-desc">OpenAlex replaced its email-based polite pool with free API keys in 2026. Without a key only a small daily budget is available. Get one at openalex.org/settings/api.</p>
+              <KeyInput value={keys.openalex} onChange={(v) => setKey('openalex', v)} placeholder="OpenAlex API key" isSet={config.openalex_api_key_set} hint={config.openalex_api_key_hint} show={show.openalex} onToggleShow={() => setShow((s) => ({ ...s, openalex: !s.openalex }))} onRemove={() => removeKey('openalex')} />
+            </div>
+            <div className="provider-card">
+              <div className="provider-card-head">
+                <div className="provider-name">Contact email for Unpaywall <span className="faint small">(optional)</span></div>
+              </div>
+              <p className="provider-desc">Sent only to Unpaywall, which requires it, to look up open-access PDFs when a paper has no working PDF link.</p>
               <input className="input" type="email" value={openalexEmail} onChange={(e) => setOpenalexEmail(e.target.value)} placeholder="you@example.com" />
             </div>
           </section>

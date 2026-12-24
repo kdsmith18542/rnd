@@ -322,6 +322,28 @@ export default function ChatView({ project, models, modelsLoading, config, provi
       const sid = ev.session_id || '';
       const isActive = !!sid && sid === activeIdRef.current;
       switch (ev.type) {
+        case 'hello': {
+          // Sent on every (re)connect: catch up on anything missed while offline.
+          const id = activeIdRef.current;
+          if (!id) break;
+          void api<{ session: Session; messages: Message[] | null }>(`/api/sessions/${id}`)
+            .then((res) => {
+              if (activeIdRef.current !== id) return;
+              const fetched = res.messages || [];
+              const known = new Set(fetched.map((m) => m.id));
+              setActive((prev) => ({
+                session: res.session,
+                messages: [...fetched, ...(prev?.session.id === id ? prev.messages.filter((m) => !known.has(m.id)) : [])],
+              }));
+              setRunning(!!res.session.running);
+              setStream({ content: '', reasoning: '' });
+              if (!res.session.running) setStopping(false);
+            })
+            .catch(() => {
+              /* the next reconnect retries */
+            });
+          break;
+        }
         case 'text.delta':
           if (isActive) {
             const d = String(ev.data?.delta || '');

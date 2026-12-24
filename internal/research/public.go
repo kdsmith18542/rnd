@@ -303,6 +303,51 @@ func (s *Service) GetPaper(ctx context.Context, ref string, fresh bool) (*model.
 	return got, nil
 }
 
+// PaperDetails is GetPaper for callers that display the record. Papers first
+// seen in a citation or recommendation list are stored without an abstract, so
+// it fetches the missing one (at most once a day per paper).
+func (s *Service) PaperDetails(ctx context.Context, ref string, fresh bool) (*model.Paper, error) {
+	p, err := s.GetPaper(ctx, ref, fresh)
+	if err != nil || p.Abstract != "" {
+		return p, err
+	}
+	marker := "enrich:" + p.ID
+	if _, tried := s.store.CacheGet(marker); tried && !fresh {
+		return p, nil
+	}
+	var fetches []func() (*model.Paper, error)
+	if id := s2Addressable(p); id != "" && s.cfg.Get().S2APIKey != "" {
+		fetches = append(fetches, func() (*model.Paper, error) { return s.s2GetPaper(ctx, id, fresh) })
+	}
+	if p.ArxivID != "" {
+		fetches = append(fetches, func() (*model.Paper, error) { return s.arxivGet(ctx, p.ArxivID, fresh) })
+	}
+	switch {
+	case p.OpenAlexID != "":
+		fetches = append(fetches, func() (*model.Paper, error) { return s.openalexLookup(ctx, "openalex:"+p.OpenAlexID, fresh) })
+	case p.DOI != "":
+		fetches = append(fetches, func() (*model.Paper, error) { return s.openalexLookup(ctx, "doi:"+p.DOI, fresh) })
+	}
+	for _, fetch := range fetches {
+		more, ferr := fetch()
+		if ctx.Err() != nil {
+			return p, nil // the stored record is still a valid answer
+		}
+		if ferr != nil || more == nil {
+			continue
+		}
+		model.MergeInto(p, more)
+		if p.Abstract != "" {
+			break
+		}
+	}
+	_ = s.store.CacheSet(marker, "1", 24*time.Hour)
+	if _, err := s.store.SavePaper(p); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
 // s2Addressable returns a Semantic Scholar paper ID for a paper, if possible.
 func s2Addressable(p *model.Paper) string {
 	if p == nil {
@@ -383,7 +428,7 @@ func (s *Service) related(ctx context.Context, ref, kind string, limit, offset i
 		if kind == "citations" {
 			return s.openalexCitations(ctx, oaid, limit, offset, fresh)
 		}
-		return s.openalexReferences(ctx, oaid, limit, fresh)
+		return s.openalexReferences(ctx, oaid, limit, offset, fresh)
 	}
 
 	type option struct {
