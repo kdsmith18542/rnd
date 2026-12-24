@@ -94,8 +94,13 @@ Search merges and de-duplicates results by DOI / arXiv ID / S2 ID / OpenAlex ID
 / normalised title, re-ranks them with weighted reciprocal-rank scores and
 warns (without failing) when one source is unavailable. Responses are cached in
 SQLite (`search` 24 h, papers 7 d, citation lists 72 h); `--fresh` bypasses the
-cache. Rate limits are enforced per source (S2 1 req/s with key, 4 s without;
-arXiv every 3 s; OpenAlex burst-limited). When a Semantic Scholar key is
+cache. Rate limits are enforced per source and **persisted in SQLite**, so
+repeated CLI invocations (including agent scripts) share one pacing instead of
+each starting with a fresh burst: S2 at 1 req/s with a key, arXiv at one
+request per 3 s, OpenAlex at 10 req/s. Without an S2 key, each search makes a
+single quick S2 attempt and falls back to the other sources immediately when it
+is rate-limited. arXiv queries drop stopwords and fall back from a strict AND
+to an OR form when the strict query has no hits. When a Semantic Scholar key is
 configured it is preferred for citations/recommendations; otherwise OpenAlex
 answers first and S2 is the fallback.
 

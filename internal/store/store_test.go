@@ -47,6 +47,35 @@ func TestCache(t *testing.T) {
 	}
 }
 
+func TestReserveRateSlot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rates.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if w := st.ReserveRateSlot("arxiv", 3*time.Second); w > 50*time.Millisecond {
+		t.Fatalf("first slot should be immediate, waited %v", w)
+	}
+	w := st.ReserveRateSlot("arxiv", 3*time.Second)
+	if w < 2500*time.Millisecond || w > 3*time.Second+50*time.Millisecond {
+		t.Fatalf("second slot wait = %v, want ~3s", w)
+	}
+	// Independent sources do not block each other.
+	if w := st.ReserveRateSlot("openalex", 100*time.Millisecond); w > 50*time.Millisecond {
+		t.Fatalf("other source waited %v", w)
+	}
+	// A second store on the same database (another CLI process) sees the reservation.
+	st2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	if w := st2.ReserveRateSlot("arxiv", 3*time.Second); w < 2*time.Second {
+		t.Fatalf("cross-process reservation not shared: wait = %v", w)
+	}
+}
+
 func TestSavePaperAliasesAndMerge(t *testing.T) {
 	st := newTestStore(t)
 	p1 := &model.Paper{Title: "Paper One", DOI: "10.1000/one", S2ID: "s2one", Abstract: "from s2", CitationCnt: 3, Sources: []string{"s2"}}

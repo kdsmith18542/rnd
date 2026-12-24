@@ -13,10 +13,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
-
-	"golang.org/x/time/rate"
 
 	"github.com/keith/rnd/internal/config"
 	"github.com/keith/rnd/internal/model"
@@ -56,8 +53,8 @@ type Service struct {
 	dl      *http.Client
 	sleepFn func(ctx context.Context, d time.Duration) error
 
-	mu       sync.Mutex
-	limiters map[string]*rate.Limiter
+	// DisableRateLimit turns off per-source pacing (used by tests with fake backends).
+	DisableRateLimit bool
 }
 
 func New(cfg *config.Manager, st *store.Store) *Service {
@@ -71,7 +68,6 @@ func New(cfg *config.Manager, st *store.Store) *Service {
 		client:          &http.Client{Timeout: 45 * time.Second},
 		dl:              &http.Client{Timeout: 150 * time.Second},
 		sleepFn:         sleepCtx,
-		limiters:        map[string]*rate.Limiter{},
 	}
 }
 
@@ -91,36 +87,36 @@ func sha1hex(s string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// limiterFor returns a rate limiter for a source, respecting the current
-// config (e.g. Semantic Scholar allows 1 RPS with an API key but we stay
-// conservative without one).
+// waitLimit paces requests per upstream source. Slots are reserved in SQLite
+// so repeated CLI invocations (separate processes) share one spacing instead
+// of each starting with a fresh burst. With a Semantic Scholar key requests
+// are spaced at 1/s; arXiv at one per 3 s; OpenAlex at 10/s.
 func (s *Service) waitLimit(ctx context.Context, source string) error {
+	if s.DisableRateLimit {
+		return nil
+	}
 	c := s.cfg.Get()
 	var key string
 	var interval time.Duration
-	burst := 1
 	switch source {
 	case "s2":
 		if c.S2APIKey != "" {
 			key, interval = "s2:key", 1*time.Second
 		} else {
-			key, interval = "s2:nokey", 4*time.Second
+			key, interval = "s2:nokey", 1*time.Second
 		}
 	case "arxiv":
 		key, interval = "arxiv", 3*time.Second
 	case "openalex":
-		key, interval, burst = "openalex", 100*time.Millisecond, 5
+		key, interval = "openalex", 100*time.Millisecond
 	default:
 		return nil
 	}
-	s.mu.Lock()
-	l := s.limiters[key]
-	if l == nil {
-		l = rate.NewLimiter(rate.Every(interval), burst)
-		s.limiters[key] = l
+	wait := s.store.ReserveRateSlot(key, interval)
+	if wait > 0 {
+		return s.sleepFn(ctx, wait)
 	}
-	s.mu.Unlock()
-	return l.Wait(ctx)
+	return nil
 }
 
 // HTTPError is a non-200 response from an upstream source.
@@ -205,9 +201,9 @@ func (s *Service) doRequest(ctx context.Context, source, rawurl string, headers 
 	attempts := 3
 	baseDelay := 1500 * time.Millisecond
 	if source == "s2" && c.S2APIKey == "" {
-		// Unauthenticated S2 shares a tiny global pool; fail fast with a clear message.
-		attempts = 2
-		baseDelay = 1200 * time.Millisecond
+		// Unauthenticated S2 shares a global pool and is usually 429. Make one
+		// quick attempt so merged searches fail over to the other sources at once.
+		attempts = 1
 	}
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {

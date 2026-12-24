@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS api_cache (
 	expires_at INTEGER NOT NULL,
 	created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rate_limits (
+	source TEXT PRIMARY KEY,
+	next_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS papers (
 	id TEXT PRIMARY KEY,
 	data TEXT NOT NULL,
@@ -187,6 +191,27 @@ func (s *Store) CacheStats() (entries int, bytes int64) {
 	var n, b sql.NullInt64
 	_ = s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(LENGTH(body)),0) FROM api_cache`).Scan(&n, &b)
 	return int(n.Int64), b.Int64
+}
+
+// ReserveRateSlot atomically reserves the next request slot for an upstream
+// source and returns how long the caller must wait before issuing it. Slots
+// live in SQLite so repeated CLI invocations (separate processes) share the
+// same per-source spacing instead of each starting with a fresh burst.
+func (s *Store) ReserveRateSlot(source string, interval time.Duration) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UnixMilli()
+	var next int64
+	_ = s.db.QueryRow(`SELECT next_at FROM rate_limits WHERE source=?`, source).Scan(&next)
+	slot := now
+	if next > slot {
+		slot = next
+	}
+	wait := time.Duration(slot-now) * time.Millisecond
+	nextAt := slot + interval.Milliseconds()
+	_, _ = s.db.Exec(`INSERT INTO rate_limits(source, next_at) VALUES(?,?)
+		ON CONFLICT(source) DO UPDATE SET next_at=excluded.next_at`, source, nextAt)
+	return wait
 }
 
 // ---- Papers ----

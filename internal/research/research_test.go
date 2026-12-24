@@ -186,6 +186,7 @@ func newTestService(t *testing.T, fb *fakeBackends, s2Key string) (*Service, *st
 	svc.S2RecBaseURL = fb.s2.URL
 	svc.OpenAlexBaseURL = fb.oa.URL
 	svc.ArxivBaseURL = fb.arxiv.URL
+	svc.DisableRateLimit = true // fake backends need no pacing
 	return svc, st
 }
 
@@ -378,6 +379,38 @@ func TestExcerptsAndTruncate(t *testing.T) {
 	}
 	if len(FindExcerpts(text, "zzz", 3)) != 0 {
 		t.Fatal("expected no excerpts")
+	}
+}
+
+func TestBuildArxivQueries(t *testing.T) {
+	qs, err := buildArxivQueries("Qwen4 gated deltanet: sparse attention for MoE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(qs) != 2 {
+		t.Fatalf("queries = %v", qs)
+	}
+	// Stopwords are dropped and punctuation is stripped in the strict (AND) form.
+	if qs[0] != "all:Qwen4 AND all:gated AND all:deltanet AND all:sparse AND all:attention AND all:MoE" {
+		t.Fatalf("primary = %q", qs[0])
+	}
+	if !strings.Contains(qs[1], " OR ") || !strings.Contains(qs[1], "all:sparse") {
+		t.Fatalf("fallback = %q", qs[1])
+	}
+	// A single significant term produces only one query.
+	one, err := buildArxivQueries("speculative decoding")
+	if err != nil || len(one) != 2 || one[0] != "all:speculative AND all:decoding" {
+		t.Fatalf("two terms = %v, %v", one, err)
+	}
+	single, err := buildArxivQueries("transformers")
+	if err != nil || len(single) != 1 || single[0] != "all:transformers" {
+		t.Fatalf("single term = %v, %v", single, err)
+	}
+	if _, err := buildArxivQueries("the of for"); err != nil {
+		t.Fatalf("stopword-only query should fall back to all terms, got %v", err)
+	}
+	if _, err := buildArxivQueries("!!! ..."); err == nil {
+		t.Fatal("expected empty query error")
 	}
 }
 

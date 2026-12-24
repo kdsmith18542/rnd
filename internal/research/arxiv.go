@@ -105,23 +105,57 @@ func (e *arxivEntry) toModel() *model.Paper {
 	return out
 }
 
-func buildArxivQuery(query string) (string, error) {
+var arxivStopwords = map[string]bool{
+	"a": true, "an": true, "the": true, "of": true, "for": true, "and": true, "or": true,
+	"to": true, "in": true, "on": true, "with": true, "via": true, "using": true, "based": true,
+	"towards": true, "toward": true, "from": true, "by": true, "is": true, "are": true, "be": true,
+	"as": true, "at": true, "into": true, "over": true, "under": true, "about": true, "how": true,
+	"what": true, "why": true, "when": true,
+}
+
+// buildArxivQueries turns a natural-language query into an ordered list of
+// arXiv search expressions: first an AND over the significant terms (stopwords
+// dropped), then an OR fallback for when the strict form returns nothing. Long
+// queries such as "Qwen4 gated deltanet sparse attention MoE" otherwise return
+// zero results from arXiv even though plenty of matching papers exist.
+func buildArxivQueries(query string) ([]string, error) {
 	raw := strings.Fields(query)
-	var terms []string
+	var all, sig []string
+	seen := map[string]bool{}
 	for _, t := range raw {
 		t = reSafeArxivTerm.ReplaceAllString(t, "")
-		if t != "" {
-			terms = append(terms, t)
+		if t == "" {
+			continue
+		}
+		key := strings.ToLower(t)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		all = append(all, t)
+		if !arxivStopwords[key] {
+			sig = append(sig, t)
 		}
 	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("empty arXiv query")
+	}
+	terms := sig
 	if len(terms) == 0 {
-		return "", fmt.Errorf("empty arXiv query")
+		terms = all
 	}
-	parts := make([]string, 0, len(terms))
-	for _, t := range terms {
-		parts = append(parts, "all:"+t)
+	build := func(op string) string {
+		parts := make([]string, 0, len(terms))
+		for _, t := range terms {
+			parts = append(parts, "all:"+t)
+		}
+		return strings.Join(parts, " "+op+" ")
 	}
-	return strings.Join(parts, " AND "), nil
+	out := []string{build("AND")}
+	if len(terms) > 1 {
+		out = append(out, build("OR"))
+	}
+	return out, nil
 }
 
 func (s *Service) arxivFetch(ctx context.Context, q url.Values, cacheKey string, ttl time.Duration, fresh bool) ([]*model.Paper, error) {
@@ -144,18 +178,29 @@ func (s *Service) arxivFetch(ctx context.Context, q url.Values, cacheKey string,
 }
 
 func (s *Service) arxivSearch(ctx context.Context, query string, limit int, fresh bool) ([]*model.Paper, error) {
-	aq, err := buildArxivQuery(query)
+	queries, err := buildArxivQueries(query)
 	if err != nil {
 		return nil, err
 	}
-	q := url.Values{}
-	q.Set("search_query", aq)
-	q.Set("start", "0")
-	q.Set("max_results", strconv.Itoa(limit))
-	q.Set("sortBy", "relevance")
-	q.Set("sortOrder", "descending")
-	key := "arxiv:search:" + sha1hex(fmt.Sprintf("%s|%d", aq, limit))
-	return s.arxivFetch(ctx, q, key, 12*time.Hour, fresh)
+	var last []*model.Paper
+	for _, aq := range queries {
+		q := url.Values{}
+		q.Set("search_query", aq)
+		q.Set("start", "0")
+		q.Set("max_results", strconv.Itoa(limit))
+		q.Set("sortBy", "relevance")
+		q.Set("sortOrder", "descending")
+		key := "arxiv:search:" + sha1hex(fmt.Sprintf("%s|%d", aq, limit))
+		papers, ferr := s.arxivFetch(ctx, q, key, 12*time.Hour, fresh)
+		if ferr != nil {
+			return nil, ferr
+		}
+		if len(papers) > 0 {
+			return papers, nil
+		}
+		last = papers
+	}
+	return last, nil
 }
 
 func (s *Service) arxivGet(ctx context.Context, arxivID string, fresh bool) (*model.Paper, error) {
