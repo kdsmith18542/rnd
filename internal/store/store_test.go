@@ -619,3 +619,70 @@ func TestSavePaperJoinsDuplicateRecords(t *testing.T) {
 		t.Fatalf("search = %+v", hits)
 	}
 }
+
+func TestDocumentHistory(t *testing.T) {
+	st := newTestStore(t)
+	pr, _ := st.CreateProject(t.TempDir(), "")
+	doc := &model.Document{ProjectID: pr.ID, Title: "Plan", Kind: "plan", Content: "walrus one"}
+	save := func() {
+		t.Helper()
+		if err := st.SaveDocument(doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func() int {
+		t.Helper()
+		vs, err := st.ListDocumentVersions(doc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(vs)
+	}
+	save()
+	firstSaved := doc.UpdatedAt.UnixMilli()
+	save() // nothing changed
+	if n := count(); n != 0 {
+		t.Fatalf("versions without a change = %d", n)
+	}
+	doc.Title, doc.Kind, doc.Content = "Plan B", "memo", "pelican two"
+	save()
+	doc.Content = "three"
+	save()
+	vs, _ := st.ListDocumentVersions(doc.ID)
+	if len(vs) != 2 || vs[0].Version != 2 || vs[1].Version != 1 || vs[1].Content != "" || vs[1].Bytes != len("walrus one") || vs[1].SavedAt.UnixMilli() < firstSaved {
+		t.Fatalf("versions = %+v", vs)
+	}
+	got, err := st.RestoreDocumentVersion(doc.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "Plan" || got.Kind != model.DocKindPlan || got.Content != "walrus one" || got.Filename != "plan.md" {
+		t.Fatalf("restored = %+v", got)
+	}
+	// The replaced state is kept, and search follows the restored text.
+	if v, err := st.GetDocumentVersion(doc.ID, 3); err != nil || v.Content != "three" {
+		t.Fatalf("version 3 = %+v, %v", v, err)
+	}
+	if hits, _ := st.SearchDocuments(pr.ID, "walrus", 5); len(hits) != 1 {
+		t.Fatalf("search after restore = %d hits", len(hits))
+	}
+	if _, err := st.RestoreDocumentVersion(doc.ID, 99); err != ErrNotFound {
+		t.Fatalf("missing version: %v", err)
+	}
+	if err := st.DeleteDocument(doc.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("versions after delete = %d", n)
+	}
+	doc = &model.Document{ProjectID: pr.ID, Title: "Other", Content: "a"}
+	save()
+	doc.Content = "b"
+	save()
+	if err := st.DeleteProject(pr.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("versions after project delete = %d", n)
+	}
+}

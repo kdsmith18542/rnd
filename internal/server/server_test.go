@@ -667,3 +667,34 @@ func TestSSEAcceptsBearerHeader(t *testing.T) {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
 }
+
+func TestDocumentVersionEndpoints(t *testing.T) {
+	s := newTestServer(t, false)
+	doc := &model.Document{ProjectID: s.createProject(), Title: "Doc", Content: "old text"}
+	for _, content := range []string{"old text", "new text"} {
+		doc.Content = content
+		if err := s.st.SaveDocument(doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := "/api/documents/" + doc.ID
+	code, res := s.jsonReq(http.MethodGet, base+"/versions", nil)
+	if code != http.StatusOK || len(res["versions"].([]any)) != 1 {
+		t.Fatalf("list: %d %v", code, res)
+	}
+	code, res = s.jsonReq(http.MethodGet, base+"/versions/1", nil)
+	if code != http.StatusOK || res["version"].(map[string]any)["content"] != "old text" {
+		t.Fatalf("get: %d %v", code, res)
+	}
+	code, res = s.jsonReq(http.MethodPost, base+"/versions/1/restore", nil)
+	if code != http.StatusOK || res["document"].(map[string]any)["content"] != "old text" {
+		t.Fatalf("restore: %d %v", code, res)
+	}
+	for path, want := range map[string]int{
+		base + "/versions/9": http.StatusNotFound, base + "/versions/x": http.StatusBadRequest, "/api/documents/nope/versions": http.StatusNotFound,
+	} {
+		if code, _ := s.jsonReq(http.MethodGet, path, nil); code != want {
+			t.Errorf("%s: %d, want %d", path, code, want)
+		}
+	}
+}

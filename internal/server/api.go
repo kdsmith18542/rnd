@@ -48,6 +48,9 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/projects/{id}/documents", a.handleListDocuments)
 	mux.HandleFunc("GET /api/documents/{id}", a.handleGetDocument)
 	mux.HandleFunc("DELETE /api/documents/{id}", a.handleDeleteDocument)
+	mux.HandleFunc("GET /api/documents/{id}/versions", a.handleListDocumentVersions)
+	mux.HandleFunc("GET /api/documents/{id}/versions/{version}", a.handleGetDocumentVersion)
+	mux.HandleFunc("POST /api/documents/{id}/versions/{version}/restore", a.handleRestoreDocumentVersion)
 	mux.HandleFunc("POST /api/documents/{id}/export", a.handleExportDocument)
 	mux.HandleFunc("GET /api/documents/{id}/download", a.handleDownloadDocument)
 
@@ -743,6 +746,55 @@ func (a *App) handleDeleteDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (a *App) handleListDocumentVersions(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := a.Store.GetDocument(id); err != nil {
+		respondErr(w, err)
+		return
+	}
+	versions, err := a.Store.ListDocumentVersions(id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"versions": versions})
+}
+
+func versionFromPath(w http.ResponseWriter, r *http.Request) (int, bool) {
+	n, err := strconv.Atoi(r.PathValue("version"))
+	if err != nil || n < 1 {
+		writeErr(w, http.StatusBadRequest, "version must be a positive integer")
+		return 0, false
+	}
+	return n, true
+}
+
+func (a *App) handleGetDocumentVersion(w http.ResponseWriter, r *http.Request) {
+	n, ok := versionFromPath(w, r)
+	if !ok {
+		return
+	}
+	v, err := a.Store.GetDocumentVersion(r.PathValue("id"), n)
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"version": v})
+}
+
+func (a *App) handleRestoreDocumentVersion(w http.ResponseWriter, r *http.Request) {
+	n, ok := versionFromPath(w, r)
+	if !ok {
+		return
+	}
+	doc, err := a.Store.RestoreDocumentVersion(r.PathValue("id"), n)
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"document": doc})
 }
 
 func safeExportDir(projectPath string) string {

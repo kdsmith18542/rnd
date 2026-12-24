@@ -155,6 +155,16 @@ export interface DocumentFull {
   updated_at: string;
 }
 
+export interface DocumentVersion {
+  document_id: string;
+  version: number;
+  title: string;
+  kind: string;
+  bytes: number;
+  content?: string;
+  saved_at: string;
+}
+
 export interface ModelInfo {
   ref: string;
   provider: string;

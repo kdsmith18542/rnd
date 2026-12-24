@@ -7,14 +7,16 @@ import {
   Feather,
   FileText,
   FolderDown,
+  History,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
 import { api, apiURL, errorMessage } from '../api';
-import type { DocumentFull, DocumentSummary, Project } from '../types';
+import type { DocumentFull, DocumentSummary, DocumentVersion, Project } from '../types';
 import Markdown from './Markdown';
 import { KIND_LABEL, fmtBytes, timeAgo } from '../utils';
 
@@ -44,6 +46,10 @@ export default function DocumentsView({ project, version, onToast }: Props) {
   const [exportedPath, setExportedPath] = useState('');
   const [copied, setCopied] = useState(false);
   const selectedRef = useRef('');
+  const [versions, setVersions] = useState<DocumentVersion[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [viewing, setViewing] = useState<DocumentVersion | null>(null);
+  const [restoring, setRestoring] = useState(false);
 
   const loadDocs = useCallback(async () => {
     setLoading(true);
@@ -124,6 +130,9 @@ export default function DocumentsView({ project, version, onToast }: Props) {
     selectedRef.current = selectedId;
     setExportedPath('');
     setCopied(false);
+    setVersions([]);
+    setHistoryOpen(false);
+    setViewing(null);
     if (!selectedId) {
       setDoc(null);
       setDocErr('');
@@ -134,8 +143,14 @@ export default function DocumentsView({ project, version, onToast }: Props) {
     setDocErr('');
     void (async () => {
       try {
-        const res = await api<{ document: DocumentFull }>(`/api/documents/${selectedId}`);
-        if (!cancelled) setDoc(res.document);
+        const [res, hist] = await Promise.all([
+          api<{ document: DocumentFull }>(`/api/documents/${selectedId}`),
+          api<{ versions: DocumentVersion[] | null }>(`/api/documents/${selectedId}/versions`),
+        ]);
+        if (!cancelled) {
+          setDoc(res.document);
+          setVersions(hist.versions || []);
+        }
       } catch (e) {
         if (!cancelled) {
           setDoc(null);
@@ -149,6 +164,35 @@ export default function DocumentsView({ project, version, onToast }: Props) {
       cancelled = true;
     };
   }, [selectedId]);
+
+  async function viewVersion(v: DocumentVersion) {
+    try {
+      const res = await api<{ version: DocumentVersion }>(`/api/documents/${v.document_id}/versions/${v.version}`);
+      if (selectedRef.current === v.document_id) setViewing(res.version);
+    } catch (e) {
+      onToast(errorMessage(e), 'error');
+    }
+  }
+
+  async function restoreVersion(v: DocumentVersion) {
+    setRestoring(true);
+    try {
+      const res = await api<{ document: DocumentFull }>(`/api/documents/${v.document_id}/versions/${v.version}/restore`, { method: 'POST' });
+      onToast(`Restored version ${v.version}. The text it replaced is in the history.`, 'success');
+      const hist = await api<{ versions: DocumentVersion[] | null }>(`/api/documents/${v.document_id}/versions`);
+      if (selectedRef.current === v.document_id) {
+        setDoc(res.document);
+        setVersions(hist.versions || []);
+        setViewing(null);
+        setExportedPath('');
+      }
+      refreshAll();
+    } catch (e) {
+      onToast(errorMessage(e), 'error');
+    } finally {
+      setRestoring(false);
+    }
+  }
 
   async function exportDoc() {
     if (!doc) return;
@@ -176,7 +220,7 @@ export default function DocumentsView({ project, version, onToast }: Props) {
   }
 
   async function deleteDoc(d: DocumentFull | DocumentSummary) {
-    if (!confirm(`Delete “${d.title}”? This does not affect files already exported to the project folder.`)) return;
+    if (!confirm(`Delete “${d.title}”? Its earlier versions are deleted too. This does not affect files already exported to the project folder.`)) return;
     try {
       await api(`/api/documents/${d.id}`, { method: 'DELETE' });
       setDocs((prev) => {
@@ -324,9 +368,14 @@ export default function DocumentsView({ project, version, onToast }: Props) {
                   <span className="faint small">· {fmtBytes(doc.content.length)}</span>
                   <span className="faint small">· updated {timeAgo(doc.updated_at)}</span>
                 </div>
-                <h1 className="doc-title">{doc.title}</h1>
+                <h1 className="doc-title">{viewing ? viewing.title : doc.title}</h1>
               </div>
               <div className="doc-actions">
+                {versions.length > 0 ? (
+                  <button className="btn btn-sm" onClick={() => setHistoryOpen((v) => !v)} aria-expanded={historyOpen} title="Show earlier versions">
+                    <History size={14} /> History ({versions.length})
+                  </button>
+                ) : null}
                 <button className="btn btn-primary btn-sm" onClick={() => void exportDoc()} disabled={exporting} title="Write the Markdown file into <project>/rnd-docs/">
                   {exporting ? <Loader2 size={14} className="spin" /> : <FolderDown size={14} />} Export to project
                 </button>
@@ -341,12 +390,38 @@ export default function DocumentsView({ project, version, onToast }: Props) {
                 </button>
               </div>
             </div>
+            {historyOpen ? (
+              <div className="doc-history">
+                <button className={`version-chip ${viewing ? '' : 'on'}`} onClick={() => setViewing(null)}>
+                  Current <span className="faint">{timeAgo(doc.updated_at)}</span>
+                </button>
+                {versions.map((v) => (
+                  <button
+                    key={v.version}
+                    className={`version-chip ${viewing?.version === v.version ? 'on' : ''}`}
+                    onClick={() => void viewVersion(v)}
+                    title={`${v.title} · ${new Date(v.saved_at).toLocaleString()}`}
+                  >
+                    Version {v.version} <span className="faint">{timeAgo(v.saved_at)} · {fmtBytes(v.bytes)}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {viewing ? (
+              <div className="version-note">
+                <span>You are reading version {viewing.version}, saved {new Date(viewing.saved_at).toLocaleString()}. Export, download and copy use the current version.</span>
+                <button className="btn btn-sm" onClick={() => setViewing(null)}>Back to current</button>
+                <button className="btn btn-primary btn-sm" onClick={() => void restoreVersion(viewing)} disabled={restoring}>
+                  {restoring ? <Loader2 size={14} className="spin" /> : <RotateCcw size={14} />} Restore this version
+                </button>
+              </div>
+            ) : null}
             {exportedPath ? (
               <div className="export-note"><Check size={14} /> Exported to <span className="mono">{exportedPath}</span></div>
             ) : null}
             <div className="doc-scroll">
               <article className="doc-article">
-                <Markdown text={doc.content} className="md-doc" />
+                <Markdown text={viewing ? viewing.content || '' : doc.content} className="md-doc" />
               </article>
             </div>
           </>

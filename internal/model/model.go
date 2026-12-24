@@ -133,6 +133,19 @@ type Document struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// DocumentVersion is an earlier state of a document, kept when it is revised.
+// Versions count up from 1; the live document is the one after the newest.
+type DocumentVersion struct {
+	DocumentID string    `json:"document_id"`
+	Version    int       `json:"version"`
+	SessionID  string    `json:"session_id,omitempty"`
+	Title      string    `json:"title"`
+	Kind       string    `json:"kind"`
+	Bytes      int       `json:"bytes"`
+	Content    string    `json:"content,omitempty"` // omitted in listings
+	SavedAt    time.Time `json:"saved_at"`          // when this version was written
+}
+
 // DocumentSummary is the list-view form of a document (without content).
 type DocumentSummary struct {
 	ID        string    `json:"id"`

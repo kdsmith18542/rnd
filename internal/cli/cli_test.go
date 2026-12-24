@@ -434,3 +434,38 @@ func TestBriefHelpers(t *testing.T) {
 		t.Error("briefRelated must not include abstracts")
 	}
 }
+
+func TestDocHistoryAndRestore(t *testing.T) {
+	setupCLIEnv(t)
+	t.Chdir(t.TempDir())
+	var id string
+	if err := withRuntime(func(rt *Runtime) error {
+		pr, err := resolveProject(rt, ".")
+		if err != nil {
+			return err
+		}
+		doc := &model.Document{ProjectID: pr.ID, Title: "Doc", Content: "first"}
+		if err := rt.Store.SaveDocument(doc); err != nil {
+			return err
+		}
+		id, doc.Content = doc.ID, "second"
+		return rt.Store.SaveDocument(doc)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := runCLI(t, "doc", "history", id); err != nil || !strings.Contains(out, "current") || strings.Count(out, "\n") != 3 {
+		t.Fatalf("history: %v\n%s", err, out)
+	}
+	if out, _, err := runCLI(t, "doc", "show", id, "--version", "1"); err != nil || out != "first" {
+		t.Fatalf("show --version: %q, %v", out, err)
+	}
+	if _, _, err := runCLI(t, "doc", "restore", id, "7"); err == nil || !strings.Contains(err.Error(), "no version 7") {
+		t.Fatalf("restore missing: %v", err)
+	}
+	if _, _, err := runCLI(t, "doc", "restore", id, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, _ := runCLI(t, "doc", "show", id); out != "first" {
+		t.Fatalf("after restore: %q", out)
+	}
+}

@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -185,6 +187,7 @@ func newDocumentCmd() *cobra.Command {
 
 	// show (read the Markdown content without exporting a file)
 	var showJSON bool
+	var showVersion int
 	showCmd := &cobra.Command{
 		Use:     "show <document-id>",
 		Aliases: []string{"read", "cat"},
@@ -196,6 +199,17 @@ func newDocumentCmd() *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("document not found: %s", args[0])
 				}
+				if cmd.Flags().Changed("version") {
+					v, err := rt.Store.GetDocumentVersion(doc.ID, showVersion)
+					if err != nil {
+						return versionErr(doc.ID, showVersion, err)
+					}
+					if showJSON {
+						return printJSON(cmd.OutOrStdout(), v)
+					}
+					_, err = fmt.Fprint(cmd.OutOrStdout(), v.Content)
+					return err
+				}
 				if showJSON {
 					return printJSON(cmd.OutOrStdout(), doc)
 				}
@@ -205,11 +219,69 @@ func newDocumentCmd() *cobra.Command {
 		},
 	}
 	showCmd.Flags().BoolVar(&showJSON, "json", false, "Output the full document object as JSON")
+	showCmd.Flags().IntVar(&showVersion, "version", 0, "Show an earlier version (see doc history)")
 	cmd.AddCommand(showCmd)
+
+	var historyJSON bool
+	historyCmd := &cobra.Command{
+		Use:     "history <document-id>",
+		Aliases: []string{"versions"},
+		Short:   "List a document's earlier versions",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withRuntime(func(rt *Runtime) error {
+				doc, err := rt.Store.GetDocument(args[0])
+				if err != nil {
+					return fmt.Errorf("document not found: %s", args[0])
+				}
+				versions, err := rt.Store.ListDocumentVersions(doc.ID)
+				if err != nil {
+					return err
+				}
+				out := cmd.OutOrStdout()
+				if historyJSON {
+					return printJSON(out, map[string]any{"document_id": doc.ID, "count": len(versions), "versions": versions})
+				}
+				if len(versions) == 0 {
+					fmt.Fprintf(out, "%s has no earlier versions.\n", doc.Title)
+					return nil
+				}
+				tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+				fmt.Fprintln(tw, "VERSION\tSAVED\tKIND\tBYTES\tTITLE")
+				fmt.Fprintf(tw, "current\t%s\t%s\t%d\t%s\n", doc.UpdatedAt.Format("2006-01-02 15:04"), doc.Kind, len(doc.Content), doc.Title)
+				for _, v := range versions {
+					fmt.Fprintf(tw, "%d\t%s\t%s\t%d\t%s\n", v.Version, v.SavedAt.Format("2006-01-02 15:04"), v.Kind, v.Bytes, v.Title)
+				}
+				return tw.Flush()
+			})
+		},
+	}
+	historyCmd.Flags().BoolVar(&historyJSON, "json", false, "Output JSON")
+	cmd.AddCommand(historyCmd)
+
+	cmd.AddCommand(&cobra.Command{
+		Use:   "restore <document-id> <version>",
+		Short: "Make an earlier version current again (the replaced text stays in the history)",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			n, err := strconv.Atoi(args[1])
+			if err != nil || n < 1 {
+				return fmt.Errorf("invalid version %q (use a number from `rnd doc history`)", args[1])
+			}
+			return withRuntime(func(rt *Runtime) error {
+				doc, err := rt.Store.RestoreDocumentVersion(args[0], n)
+				if err != nil {
+					return versionErr(args[0], n, err)
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Restored version %d of %s (%s).\n", n, doc.ID, doc.Title)
+				return nil
+			})
+		},
+	})
 
 	cmd.AddCommand(&cobra.Command{
 		Use:   "remove <document-id>",
-		Short: "Delete a document from rnd (exported files are untouched)",
+		Short: "Delete a document and its history from rnd (exported files are untouched)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withRuntime(func(rt *Runtime) error {
@@ -303,6 +375,13 @@ func newDocumentCmd() *cobra.Command {
 	cmd.AddCommand(searchCmd)
 
 	return cmd
+}
+
+func versionErr(docID string, version int, err error) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("document %s has no version %d (see `rnd doc history %s`)", docID, version, docID)
+	}
+	return err
 }
 
 // parseDocKindFlag validates an optional --kind value; it returns "" when the

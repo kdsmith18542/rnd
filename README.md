@@ -136,7 +136,9 @@ rnd library note <paper_id> "finding to remember"
 rnd library remove <paper_id>
 rnd doc list [-p <project>] [--kind K] [--json]
 rnd doc search <query...> [-p <project>] [--kind K] [--limit 10] [--json]
-rnd doc show <document-id> [--json]               # print Markdown to stdout (alias: read, cat)
+rnd doc show <document-id> [--version N] [--json]  # print Markdown to stdout (alias: read, cat)
+rnd doc history <document-id> [--json]            # earlier versions, kept on every revision
+rnd doc restore <document-id> <version>           # make one current again (undoable)
 rnd doc import brief.md --kind literature_review [--title T] [-p <project>]
 rnd doc export <document-id> [-o out.md|-]        # default: <project>/rnd-docs/<filename>; - = stdout
 rnd providers | rnd models [--provider P] | rnd usage
@@ -198,7 +200,9 @@ and model you pick. Its system prompt and tool set are deliberately scoped to
 | Deliverables | `write_document`, `read_document`, `list_documents`, `search_documents` — Markdown documents of kind `research_paper`, `design_doc`, `plan`, `literature_review`, `memo` |
 
 There are **no shell or code-editing tools**. Documents live in rnd's SQLite
-database (not in the project folder) until you export them. The project's
+database (not in the project folder) until you export them. Every revision keeps
+the previous version, which you can read and restore from the Documents tab or
+with `rnd doc history`; deleting a document deletes its history. The project's
 README/AGENTS.md, library and documents are part of every session, so research
 compounds across sessions. SQLite FTS5 indexes library titles, abstracts,
 TLDRs, tags and notes plus document titles and content: the system prompt
@@ -258,7 +262,8 @@ Default secret-free HTTP API surface (all under `/api/`, bearer token required):
 `POST /api/research/fulltext`, `GET|POST|PATCH|DELETE /api/projects/{id}/library`
 (`?q=` runs full-text library search), `POST /api/projects/{id}/library/notes`,
 `GET /api/projects/{id}/documents` (`?q=` runs full-text document search with
-snippets), `GET|DELETE /api/documents/{id}`, `POST /api/documents/{id}/export`,
+snippets), `GET|DELETE /api/documents/{id}`, `GET /api/documents/{id}/versions[/{n}]`,
+`POST /api/documents/{id}/versions/{n}/restore`, `POST /api/documents/{id}/export`,
 `GET /api/documents/{id}/download`, `GET|POST /api/projects/{id}/sessions`,
 `GET|PATCH|DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/{prompt,interrupt}`,
 `GET /api/events` (SSE).

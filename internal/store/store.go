@@ -110,6 +110,16 @@ CREATE TABLE IF NOT EXISTS documents (
 	updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project_id, updated_at);
+CREATE TABLE IF NOT EXISTS document_versions (
+	document_id TEXT NOT NULL,
+	version INTEGER NOT NULL,
+	session_id TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	content TEXT NOT NULL,
+	saved_at INTEGER NOT NULL,
+	PRIMARY KEY (document_id, version)
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS library_fts USING fts5(
 	paper_id UNINDEXED,
 	project_id UNINDEXED,
@@ -574,6 +584,7 @@ func (s *Store) DeleteProject(id string) error {
 		`DELETE FROM messages WHERE session_id IN (SELECT id FROM sessions WHERE project_id=?)`,
 		`DELETE FROM sessions WHERE project_id=?`,
 		`DELETE FROM documents_fts WHERE project_id=?`,
+		`DELETE FROM document_versions WHERE document_id IN (SELECT id FROM documents WHERE project_id=?)`,
 		`DELETE FROM documents WHERE project_id=?`,
 		`DELETE FROM library_fts WHERE project_id=?`,
 		`DELETE FROM notes WHERE project_id=?`,
@@ -1045,7 +1056,9 @@ func (s *Store) uniqueFilename(projectID, base, excludeID string) string {
 	return fmt.Sprintf("%s-%s.md", stem, newID(""))
 }
 
-// SaveDocument creates or updates a document. On create doc.ID is assigned.
+// SaveDocument creates or updates a document. On create doc.ID is assigned. An
+// update that changes the title, kind or content keeps the previous state as a
+// version (see ListDocumentVersions).
 func (s *Store) SaveDocument(doc *model.Document) error {
 	if doc == nil {
 		return errors.New("nil document")
@@ -1086,12 +1099,87 @@ func (s *Store) SaveDocument(doc *model.Document) error {
 	} else {
 		doc.Filename = s.uniqueFilename(doc.ProjectID, normalizeFilename(doc.Filename, doc.Title, doc.ID), doc.ID)
 	}
-	_, err = s.db.Exec(`UPDATE documents SET title=?, kind=?, filename=?, content=?, session_id=?, updated_at=? WHERE id=?`,
-		doc.Title, doc.Kind, doc.Filename, doc.Content, doc.SessionID, ms(doc.UpdatedAt), doc.ID)
-	if err == nil {
-		_ = s.reindexDocument(doc.ID)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
 	}
-	return err
+	defer tx.Rollback()
+	// Archive the row as it is now rather than the copy read above, so that a
+	// concurrent save from another process still ends up in the history.
+	if _, err := tx.Exec(`INSERT INTO document_versions(document_id, version, session_id, title, kind, content, saved_at)
+		SELECT id, (SELECT COALESCE(MAX(version), 0) + 1 FROM document_versions WHERE document_id=d.id),
+			session_id, title, kind, content, updated_at
+		FROM documents d WHERE id=? AND (title<>? OR kind<>? OR content<>?)`,
+		doc.ID, doc.Title, doc.Kind, doc.Content); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE documents SET title=?, kind=?, filename=?, content=?, session_id=?, updated_at=? WHERE id=?`,
+		doc.Title, doc.Kind, doc.Filename, doc.Content, doc.SessionID, ms(doc.UpdatedAt), doc.ID)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	_ = s.reindexDocument(doc.ID)
+	return nil
+}
+
+// ListDocumentVersions returns a document's earlier versions, newest first,
+// without their content.
+func (s *Store) ListDocumentVersions(docID string) ([]*model.DocumentVersion, error) {
+	rows, err := s.db.Query(`SELECT version, session_id, title, kind, LENGTH(CAST(content AS BLOB)), saved_at
+		FROM document_versions WHERE document_id=? ORDER BY version DESC`, docID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*model.DocumentVersion{}
+	for rows.Next() {
+		v := &model.DocumentVersion{DocumentID: docID}
+		var saved int64
+		if err := rows.Scan(&v.Version, &v.SessionID, &v.Title, &v.Kind, &v.Bytes, &saved); err != nil {
+			return nil, err
+		}
+		v.SavedAt = fromMS(saved)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetDocumentVersion(docID string, version int) (*model.DocumentVersion, error) {
+	v := &model.DocumentVersion{DocumentID: docID, Version: version}
+	var saved int64
+	err := s.db.QueryRow(`SELECT session_id, title, kind, content, saved_at FROM document_versions WHERE document_id=? AND version=?`,
+		docID, version).Scan(&v.SessionID, &v.Title, &v.Kind, &v.Content, &saved)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	v.Bytes = len(v.Content)
+	v.SavedAt = fromMS(saved)
+	return v, nil
+}
+
+// RestoreDocumentVersion makes an earlier version current again. The state it
+// replaces becomes a version itself, so a restore can be undone. The export
+// file name is left alone.
+func (s *Store) RestoreDocumentVersion(docID string, version int) (*model.Document, error) {
+	v, err := s.GetDocumentVersion(docID, version)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := s.GetDocument(docID)
+	if err != nil {
+		return nil, err
+	}
+	doc.Title, doc.Kind, doc.Content = v.Title, v.Kind, v.Content
+	if err := s.SaveDocument(doc); err != nil {
+		return nil, err
+	}
+	return doc, nil
 }
 
 func scanDocument(sc interface{ Scan(...any) error }, withContent bool) (*model.Document, error) {
@@ -1137,6 +1225,9 @@ func (s *Store) ListDocuments(projectID string) ([]*model.DocumentSummary, error
 
 func (s *Store) DeleteDocument(id string) error {
 	if _, err := s.db.Exec(`DELETE FROM documents WHERE id=?`, id); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM document_versions WHERE document_id=?`, id); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(`DELETE FROM documents_fts WHERE document_id=?`, id)
