@@ -136,6 +136,7 @@ func NewRootCmd() *cobra.Command {
 		newRunCmd(),
 		newProjectCmd(),
 		newLibraryCmd(),
+		newDocumentCmd(),
 		newProvidersCmd(),
 		newModelsCmd(),
 		newUsageCmd(),

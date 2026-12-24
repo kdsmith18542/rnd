@@ -1,0 +1,178 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+
+	"github.com/keith/rnd/internal/model"
+	"github.com/keith/rnd/internal/store"
+)
+
+func newDocumentCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "doc",
+		Aliases: []string{"docs", "document"},
+		Short:   "Manage project deliverables (plans, design docs, papers, reviews, memos)",
+		Long:    "List, import, export and remove Markdown deliverables stored in a project's Documents.\nThe built-in analyst writes documents with its write_document tool; these commands let\nyou bring in existing Markdown files and export documents into <project>/rnd-docs/.",
+	}
+
+	var listProject string
+	var listJSON bool
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List documents in a project",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withRuntime(func(rt *Runtime) error {
+				pr, err := resolveProject(rt, listProject)
+				if err != nil {
+					return err
+				}
+				docs, err := rt.Store.ListDocuments(pr.ID)
+				if err != nil {
+					return err
+				}
+				if listJSON {
+					return printJSON(cmd.OutOrStdout(), map[string]any{"project_id": pr.ID, "documents": docs})
+				}
+				if len(docs) == 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "No documents in %s.\n", pr.Name)
+					return nil
+				}
+				tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+				fmt.Fprintln(tw, "ID\tKIND\tTITLE\tFILE\tBYTES\tUPDATED")
+				for _, d := range docs {
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n", d.ID, d.Kind, d.Title, d.Filename, d.Bytes, d.UpdatedAt.Format("2006-01-02 15:04"))
+				}
+				return tw.Flush()
+			})
+		},
+	}
+	listCmd.Flags().StringVarP(&listProject, "project", "p", "", "Project ID or path (default: current directory)")
+	listCmd.Flags().BoolVar(&listJSON, "json", false, "Output JSON")
+	cmd.AddCommand(listCmd)
+
+	var importProject, importTitle, importKind, importFilename string
+	importCmd := &cobra.Command{
+		Use:   "import <file.md>",
+		Short: "Import a Markdown file into a project's Documents",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			raw, err := os.ReadFile(args[0])
+			if err != nil {
+				return fmt.Errorf("read %s: %w", args[0], err)
+			}
+			content := string(raw)
+			if strings.TrimSpace(content) == "" {
+				return fmt.Errorf("%s is empty", args[0])
+			}
+			if len(content) > 400_000 {
+				return fmt.Errorf("%s is too large (%d chars; limit 400k)", args[0], len(content))
+			}
+			title := strings.TrimSpace(importTitle)
+			if title == "" {
+				// Use the first Markdown heading if present, otherwise the file name.
+				for _, line := range strings.Split(content, "\n") {
+					l := strings.TrimSpace(line)
+					if strings.HasPrefix(l, "# ") {
+						title = strings.TrimSpace(strings.TrimPrefix(l, "# "))
+						break
+					}
+				}
+			}
+			if title == "" {
+				stem := strings.TrimSuffix(filepath.Base(args[0]), filepath.Ext(args[0]))
+				title = strings.ReplaceAll(stem, "-", " ")
+			}
+			kind := store.NormalizeDocKind(importKind)
+			return withRuntime(func(rt *Runtime) error {
+				pr, err := resolveProject(rt, importProject)
+				if err != nil {
+					return err
+				}
+				doc := &model.Document{
+					ProjectID: pr.ID,
+					Title:     title,
+					Kind:      kind,
+					Filename:  importFilename,
+					Content:   content,
+				}
+				if err := rt.Store.SaveDocument(doc); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Imported %s\n  id: %s\n  kind: %s\n  file: %s\n  bytes: %d\n  project: %s\n", doc.Title, doc.ID, doc.Kind, doc.Filename, len(doc.Content), pr.Name)
+				return nil
+			})
+		},
+	}
+	importCmd.Flags().StringVarP(&importProject, "project", "p", "", "Project ID or path (default: current directory)")
+	importCmd.Flags().StringVar(&importTitle, "title", "", "Document title (default: first Markdown heading or file name)")
+	importCmd.Flags().StringVar(&importKind, "kind", "", "Document kind: research_paper, design_doc, plan, literature_review, memo (default: memo)")
+	importCmd.Flags().StringVar(&importFilename, "filename", "", "Export file name (default: slug of the title)")
+	cmd.AddCommand(importCmd)
+
+	var exportOut string
+	exportCmd := &cobra.Command{
+		Use:   "export <document-id>",
+		Short: "Export a document as Markdown (default: <project>/rnd-docs/<filename>)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withRuntime(func(rt *Runtime) error {
+				doc, err := rt.Store.GetDocument(args[0])
+				if err != nil {
+					return fmt.Errorf("document not found: %s", args[0])
+				}
+				pr, err := rt.Store.GetProject(doc.ProjectID)
+				if err != nil {
+					return err
+				}
+				name := filepath.Base(doc.Filename)
+				if name == "." || name == "/" || name == "" {
+					name = "document.md"
+				}
+				dest := strings.TrimSpace(exportOut)
+				if dest == "" {
+					dest = filepath.Join(pr.Path, "rnd-docs", name)
+				} else if st, statErr := os.Stat(dest); statErr == nil && st.IsDir() {
+					dest = filepath.Join(dest, name)
+				} else if strings.HasSuffix(dest, string(os.PathSeparator)) {
+					dest = filepath.Join(dest, name)
+				}
+				if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+					return err
+				}
+				if err := os.WriteFile(dest, []byte(doc.Content), 0o644); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\n", dest)
+				return nil
+			})
+		},
+	}
+	exportCmd.Flags().StringVarP(&exportOut, "out", "o", "", "Destination file or directory (default: <project>/rnd-docs/<filename>)")
+	cmd.AddCommand(exportCmd)
+
+	cmd.AddCommand(&cobra.Command{
+		Use:   "remove <document-id>",
+		Short: "Delete a document from rnd (exported files are untouched)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withRuntime(func(rt *Runtime) error {
+				doc, err := rt.Store.GetDocument(args[0])
+				if err != nil {
+					return fmt.Errorf("document not found: %s", args[0])
+				}
+				if err := rt.Store.DeleteDocument(doc.ID); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Removed document %s (%s). Exported files are untouched.\n", doc.ID, doc.Title)
+				return nil
+			})
+		},
+	})
+	return cmd
+}

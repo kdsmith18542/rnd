@@ -120,6 +120,9 @@ rnd library add <ref> -p <id|path> --status reading --tags "rag,memory" --note "
 rnd library list [-p <project>] [--status S] [--json]
 rnd library note <paper_id> "finding to remember"
 rnd library remove <paper_id>
+rnd doc list [-p <project>] [--json]
+rnd doc import brief.md --kind literature_review [--title T] [-p <project>]
+rnd doc export <document-id> [-o out.md]          # default: <project>/rnd-docs/<filename>
 rnd providers | rnd models [--provider P] | rnd usage
 rnd config path | show | get <key> [--reveal] | set <key> <value> | clear-cache
 rnd run [-p <path>] -m provider/model "Ask the analyst…"   # synchronous analyst in the terminal
