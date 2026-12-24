@@ -80,16 +80,9 @@ func newDocumentCmd() *cobra.Command {
 		Short: "Import a Markdown file into a project's Documents",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			raw, err := os.ReadFile(args[0])
+			content, err := readMarkdown(args[0])
 			if err != nil {
-				return fmt.Errorf("read %s: %w", args[0], err)
-			}
-			content := string(raw)
-			if strings.TrimSpace(content) == "" {
-				return fmt.Errorf("%s is empty", args[0])
-			}
-			if len(content) > 400_000 {
-				return fmt.Errorf("%s is too large (%d chars; limit 400k)", args[0], len(content))
+				return err
 			}
 			title := strings.TrimSpace(importTitle)
 			if title == "" {
@@ -119,6 +112,16 @@ func newDocumentCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				existing, err := rt.Store.ListDocuments(pr.ID)
+				if err != nil {
+					return err
+				}
+				for _, d := range existing {
+					if d.Title == title {
+						fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s has the same title. To revise it instead of keeping two copies: rnd doc update %s <file.md>\n", d.ID, d.ID)
+						break
+					}
+				}
 				doc := &model.Document{
 					ProjectID: pr.ID,
 					Title:     title,
@@ -134,6 +137,34 @@ func newDocumentCmd() *cobra.Command {
 			})
 		},
 	}
+	updateCmd := &cobra.Command{
+		Use:   "update <document-id> <file.md>",
+		Short: "Replace a document's text from a file (the old text stays in the history)",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			content, err := readMarkdown(args[1])
+			if err != nil {
+				return err
+			}
+			return withRuntime(func(rt *Runtime) error {
+				doc, err := rt.Store.GetDocument(args[0])
+				if err != nil {
+					return fmt.Errorf("document not found: %s", args[0])
+				}
+				if doc.Content == content {
+					fmt.Fprintf(cmd.OutOrStdout(), "%s is already up to date\n", doc.Title)
+					return nil
+				}
+				doc.Content = content
+				if err := rt.Store.SaveDocument(doc); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Updated %s\n  id: %s\n  bytes: %d\n", doc.Title, doc.ID, len(doc.Content))
+				return nil
+			})
+		},
+	}
+	cmd.AddCommand(updateCmd)
 	importCmd.Flags().StringVarP(&importProject, "project", "p", "", "Project ID or path (default: RND_PROJECT, configured default, or current directory)")
 	importCmd.Flags().StringVar(&importTitle, "title", "", "Document title (default: first Markdown heading or file name)")
 	importCmd.Flags().StringVar(&importKind, "kind", "", "Document kind: research_paper, design_doc, plan, literature_review, memo (default: memo)")
@@ -395,4 +426,20 @@ func parseDocKindFlag(flag string) (string, error) {
 		return "", fmt.Errorf("invalid kind %q (valid: research_paper, design_doc, plan, literature_review, memo)", flag)
 	}
 	return k, nil
+}
+
+// readMarkdown loads a file to store as a document.
+func readMarkdown(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	content := string(raw)
+	if strings.TrimSpace(content) == "" {
+		return "", fmt.Errorf("%s is empty", path)
+	}
+	if len(content) > 400_000 {
+		return "", fmt.Errorf("%s is too large (%d chars; limit 400k)", path, len(content))
+	}
+	return content, nil
 }

@@ -469,3 +469,39 @@ func TestDocHistoryAndRestore(t *testing.T) {
 		t.Fatalf("after restore: %q", out)
 	}
 }
+
+func TestDocUpdateKeepsHistory(t *testing.T) {
+	setupCLIEnv(t)
+	t.Chdir(t.TempDir())
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile("d.md", []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("# Plan\none")
+	out, _, err := runCLI(t, "doc", "import", "d.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Fields(out[strings.Index(out, "id: "):])[1]
+	write("# Plan\ntwo")
+	if _, _, err := runCLI(t, "doc", "update", id, "d.md"); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, _ := runCLI(t, "doc", "show", id); out != "# Plan\ntwo" {
+		t.Fatalf("content %q", out)
+	}
+	if out, _, _ := runCLI(t, "doc", "show", id, "--version", "1"); out != "# Plan\none" {
+		t.Fatalf("version 1 %q", out)
+	}
+	if out, _, err := runCLI(t, "doc", "update", id, "d.md"); err != nil || !strings.Contains(out, "already up to date") {
+		t.Fatalf("unchanged: %q %v", out, err)
+	}
+	if _, _, err := runCLI(t, "doc", "update", "doc_nope", "d.md"); err == nil {
+		t.Fatal("expected not found")
+	}
+	if _, errOut, _ := runCLI(t, "doc", "import", "d.md"); !strings.Contains(errOut, "rnd doc update "+id) {
+		t.Fatalf("no duplicate note: %q", errOut)
+	}
+}

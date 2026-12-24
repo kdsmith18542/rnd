@@ -138,6 +138,9 @@ func (e *HTTPError) Error() string {
 	if e.Source == "openalex" && e.StatusCode == 429 {
 		return "openalex rate limited (HTTP 429): the daily budget or request rate is used up. Without an API key the budget is very small; add a free OpenAlex API key in Settings — https://openalex.org/settings/api"
 	}
+	if e.Source == "arxiv" && e.StatusCode == 429 {
+		return "arxiv rate limited (HTTP 429): arXiv is refusing requests from this address for now. Wait a few minutes, or search other sources"
+	}
 	msg := extractErrorMessage(e.Body)
 	base := fmt.Sprintf("%s: HTTP %d", e.Source, e.StatusCode)
 	if msg != "" {
@@ -201,6 +204,18 @@ func parseRetryAfter(h string) time.Duration {
 	return 0
 }
 
+// gaveUp reports why a request was abandoned when its context ended. The last
+// upstream failure (a rate limit, say) is what the user can act on, so it leads.
+func gaveUp(source string, ctxErr, lastErr error) error {
+	if lastErr != nil {
+		return fmt.Errorf("%w (gave up retrying: %w)", lastErr, ctxErr)
+	}
+	if errors.Is(ctxErr, context.DeadlineExceeded) {
+		return fmt.Errorf("%s: no answer in time: %w", source, ctxErr)
+	}
+	return ctxErr
+}
+
 // doRequest performs a GET with rate limiting and retries on transient errors.
 func (s *Service) doRequest(ctx context.Context, source, rawurl string, headers map[string]string) ([]byte, error) {
 	c := s.cfg.Get()
@@ -223,12 +238,12 @@ func (s *Service) doRequest(ctx context.Context, source, rawurl string, headers 
 				delay = 8 * time.Second
 			}
 			if err := s.sleepFn(ctx, delay); err != nil {
-				return nil, err
+				return nil, gaveUp(source, err, lastErr)
 			}
 			baseDelay *= 2
 		}
 		if err := s.waitLimit(ctx, source); err != nil {
-			return nil, err
+			return nil, gaveUp(source, err, lastErr)
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawurl, nil)
 		if err != nil {
@@ -244,7 +259,7 @@ func (s *Service) doRequest(ctx context.Context, source, rawurl string, headers 
 		resp, err := s.client.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return nil, gaveUp(source, ctx.Err(), lastErr)
 			}
 			lastErr = fmt.Errorf("%s: %w", source, err)
 			continue

@@ -188,6 +188,21 @@ func (s *Service) downloadPDF(ctx context.Context, pdfURL, dest string) error {
 	return os.Rename(tmp, dest)
 }
 
+// cleanPDFText drops the control bytes pdftotext emits for unmapped glyphs in
+// figures and formulas. They make terminals misbehave and grep treat the text
+// as binary. Tabs, line breaks and page breaks (form feeds) are kept.
+func cleanPDFText(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t' || r == '\f' || r == '\r':
+			return r
+		case r < 0x20 || (r >= 0x7f && r < 0xa0):
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s, ""))
+}
+
 func extractPDFText(ctx context.Context, pdfPath, txtPath string) error {
 	bin, err := exec.LookPath("pdftotext")
 	if err != nil {
@@ -205,10 +220,14 @@ func extractPDFText(ctx context.Context, pdfPath, txtPath string) error {
 	if err != nil {
 		return fmt.Errorf("pdftotext failed: %v (%s)", err, truncate(strings.TrimSpace(string(out)), 300))
 	}
-	if err := os.Rename(tmp, txtPath); err != nil {
+	raw, err := os.ReadFile(tmp)
+	if err != nil {
 		return err
 	}
-	return nil
+	if err := os.WriteFile(tmp, []byte(cleanPDFText(string(raw))), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, txtPath)
 }
 
 // FullText downloads the open-access PDF (cached on disk) and extracts its text.
@@ -224,7 +243,7 @@ func (s *Service) FullText(ctx context.Context, ref string, fresh bool) (*FullTe
 
 	if !fresh {
 		if raw, err := os.ReadFile(txtPath); err == nil && len(raw) > 0 {
-			text := string(raw)
+			text := cleanPDFText(string(raw)) // files cached by older versions are not clean
 			return &FullTextResult{PaperID: p.ID, Title: p.Title, PDFURL: p.PDFURL, PDFPath: pdfPath, TextPath: txtPath, Text: text, Chars: utf8.RuneCountInString(text)}, nil
 		}
 	}

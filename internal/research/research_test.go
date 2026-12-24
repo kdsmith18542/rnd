@@ -3,6 +3,7 @@ package research
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/keith/rnd/internal/model"
 	"net/http"
@@ -588,5 +589,29 @@ func TestFetchPDFFallsBackToArxiv(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*.tmp")); len(left) != 0 {
 		t.Fatalf("temp files left behind: %v", left)
+	}
+}
+
+// A rate limit must be reported as one even when the deadline ends the retries.
+func TestRateLimitSurvivesDeadline(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "Rate exceeded.", http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	svc, _ := newTestService(t, newFakeBackends(t), "")
+	svc.ArxivBaseURL = srv.URL
+	svc.sleepFn = func(context.Context, time.Duration) error { return context.DeadlineExceeded }
+	_, err := svc.arxivSearch(context.Background(), "padding", 5, true)
+	if err == nil || !strings.Contains(err.Error(), "arxiv rate limited (HTTP 429)") {
+		t.Fatalf("err = %v", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline not wrapped: %v", err)
+	}
+}
+
+func TestCleanPDFText(t *testing.T) {
+	if got := cleanPDFText("a\x00b\x03\tc\r\n\fd\xff é\u0085"); got != "ab\tc\r\n\fd é" {
+		t.Fatalf("got %q", got)
 	}
 }

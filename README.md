@@ -140,6 +140,7 @@ rnd doc show <document-id> [--version N] [--json]  # print Markdown to stdout (a
 rnd doc history <document-id> [--json]            # earlier versions, kept on every revision
 rnd doc restore <document-id> <version>           # make one current again (undoable)
 rnd doc import brief.md --kind literature_review [--title T] [-p <project>]
+rnd doc update <document-id> brief.md             # replace the text, keep the old version
 rnd doc export <document-id> [-o out.md|-]        # default: <project>/rnd-docs/<filename>; - = stdout
 rnd providers | rnd models [--provider P] | rnd usage
 rnd config path | show | get <key> [--reveal] | set <key> <value> | clear-cache
