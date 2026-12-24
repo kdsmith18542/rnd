@@ -126,6 +126,10 @@ func newLibraryCmd() *cobra.Command {
 		Use:   "list",
 		Short: "List saved papers with status, tags and notes",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			statusFilter = strings.ToLower(strings.TrimSpace(statusFilter))
+			if !validStatusValue(statusFilter) {
+				return fmt.Errorf("invalid status %q (valid: inbox, reading, used, cited, discarded)", statusFilter)
+			}
 			return withRuntime(func(rt *Runtime) error {
 				pr, err := resolveProject(rt, projectRef)
 				if err != nil {
@@ -151,10 +155,18 @@ func newLibraryCmd() *cobra.Command {
 					return printJSON(cmd.OutOrStdout(), map[string]any{"project_id": pr.ID, "items": filtered})
 				}
 				if len(filtered) == 0 {
-					fmt.Fprintf(cmd.OutOrStdout(), "Library for %s is empty.\n", pr.Name)
+					if statusFilter != "" {
+						fmt.Fprintf(cmd.OutOrStdout(), "No library papers with status %q in %s.\n", statusFilter, pr.Name)
+					} else {
+						fmt.Fprintf(cmd.OutOrStdout(), "Library for %s is empty.\n", pr.Name)
+					}
 					return nil
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Library for %s (%d papers)\n\n", pr.Name, len(filtered))
+				noun := "papers"
+				if len(filtered) == 1 {
+					noun = "paper"
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Library for %s (%d %s)\n\n", pr.Name, len(filtered), noun)
 				for _, it := range filtered {
 					p := it.Paper
 					year := ""
@@ -173,7 +185,7 @@ func newLibraryCmd() *cobra.Command {
 			})
 		},
 	}
-	listCmd.Flags().StringVarP(&projectRef, "project", "p", "", "Project ID or path (default: current directory)")
+	listCmd.Flags().StringVarP(&projectRef, "project", "p", "", "Project ID or path (default: RND_PROJECT, configured default, or current directory)")
 	listCmd.Flags().StringVar(&statusFilter, "status", "", "Filter by status (inbox, reading, used, cited, discarded)")
 	listCmd.Flags().BoolVar(&listJSON, "json", false, "Output JSON")
 	listCmd.Flags().BoolVar(&listBrief, "brief", false, "With --json, output compact items (no abstracts, notes trimmed to 500 chars)")
@@ -225,7 +237,7 @@ func newLibraryCmd() *cobra.Command {
 			})
 		},
 	}
-	addCmd.Flags().StringVarP(&addProject, "project", "p", "", "Project ID or path (default: current directory)")
+	addCmd.Flags().StringVarP(&addProject, "project", "p", "", "Project ID or path (default: RND_PROJECT, configured default, or current directory)")
 	addCmd.Flags().StringVar(&addStatus, "status", "", "Reading status: inbox, reading, used, cited, discarded")
 	addCmd.Flags().StringVar(&addTags, "tags", "", "Comma-separated tags")
 	addCmd.Flags().StringVar(&addNote, "note", "", "Why this paper matters / key findings")
@@ -262,7 +274,7 @@ func newLibraryCmd() *cobra.Command {
 			})
 		},
 	}
-	noteCmd.Flags().StringVarP(&noteProject, "project", "p", "", "Project ID or path (default: current directory)")
+	noteCmd.Flags().StringVarP(&noteProject, "project", "p", "", "Project ID or path (default: RND_PROJECT, configured default, or current directory)")
 	cmd.AddCommand(noteCmd)
 
 	// remove
@@ -285,7 +297,7 @@ func newLibraryCmd() *cobra.Command {
 			})
 		},
 	}
-	removeCmd.Flags().StringVarP(&removeProject, "project", "p", "", "Project ID or path (default: current directory)")
+	removeCmd.Flags().StringVarP(&removeProject, "project", "p", "", "Project ID or path (default: RND_PROJECT, configured default, or current directory)")
 	cmd.AddCommand(removeCmd)
 
 	// search
@@ -298,7 +310,10 @@ func newLibraryCmd() *cobra.Command {
 		Long:  "Full-text search (SQLite FTS5) over a project's saved papers: titles, abstracts, TLDRs, tags and notes.\nPapers matching all terms come first; remaining any-term matches follow in relevance order.",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			query := strings.Join(args, " ")
+			query := strings.TrimSpace(strings.Join(args, " "))
+			if err := validateSearchQuery(query); err != nil {
+				return err
+			}
 			status := strings.ToLower(strings.TrimSpace(searchStatus))
 			if !validStatusValue(status) {
 				return fmt.Errorf("invalid status %q (valid: inbox, reading, used, cited, discarded)", searchStatus)
@@ -360,7 +375,7 @@ func newLibraryCmd() *cobra.Command {
 			})
 		},
 	}
-	searchCmd.Flags().StringVarP(&searchProject, "project", "p", "", "Project ID or path (default: current directory)")
+	searchCmd.Flags().StringVarP(&searchProject, "project", "p", "", "Project ID or path (default: RND_PROJECT, configured default, or current directory)")
 	searchCmd.Flags().StringVar(&searchStatus, "status", "", "Filter by status (inbox, reading, used, cited, discarded)")
 	searchCmd.Flags().StringVar(&searchTag, "tag", "", "Filter by tag")
 	searchCmd.Flags().IntVar(&searchLimit, "limit", 10, "Maximum results (1-100)")

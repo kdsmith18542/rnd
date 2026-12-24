@@ -899,20 +899,32 @@ func slugify(s string) string {
 	return out
 }
 
-// NormalizeDocKind maps free-form kinds onto the supported document kinds.
-func NormalizeDocKind(kind string) string {
+// ParseDocKind maps a free-form kind name or alias to one of the supported
+// document kinds. ok is false for unrecognised names.
+func ParseDocKind(kind string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "research_paper", "paper", "research":
-		return model.DocKindPaper
+		return model.DocKindPaper, true
 	case "design_doc", "design", "engineering_doc", "engineering_design", "architecture", "spec":
-		return model.DocKindDesign
+		return model.DocKindDesign, true
 	case "plan", "implementation_plan", "roadmap", "project_plan":
-		return model.DocKindPlan
+		return model.DocKindPlan, true
 	case "literature_review", "review", "survey":
-		return model.DocKindReview
+		return model.DocKindReview, true
+	case "memo", "note", "notes":
+		return model.DocKindMemo, true
 	default:
-		return model.DocKindMemo
+		return "", false
 	}
+}
+
+// NormalizeDocKind maps free-form kinds onto the supported document kinds,
+// defaulting empty or unrecognised values to memo.
+func NormalizeDocKind(kind string) string {
+	if k, ok := ParseDocKind(kind); ok {
+		return k
+	}
+	return model.DocKindMemo
 }
 
 func normalizeFilename(name, title, fallbackID string) string {
@@ -1011,7 +1023,7 @@ func (s *Store) GetDocument(id string) (*model.Document, error) {
 }
 
 func (s *Store) ListDocuments(projectID string) ([]*model.DocumentSummary, error) {
-	rows, err := s.db.Query(`SELECT id, project_id, session_id, title, kind, filename, LENGTH(content), created_at, updated_at
+	rows, err := s.db.Query(`SELECT id, project_id, session_id, title, kind, filename, LENGTH(CAST(content AS BLOB)), created_at, updated_at
 		FROM documents WHERE project_id=? ORDER BY updated_at DESC`, projectID)
 	if err != nil {
 		return nil, err
@@ -1061,6 +1073,10 @@ var ftsStopwords = map[string]bool{
 	"without": true, "between": true, "among": true, "across": true, "during": true, "before": true,
 	"after": true, "above": true, "below": true, "again": true, "further": true, "once": true,
 }
+
+// HasSearchTerms reports whether a query contains at least one token the
+// full-text indexes can match (two or more letters/digits, not a stopword).
+func HasSearchTerms(query string) bool { return len(ftsTokens(query)) > 0 }
 
 // ftsTokens lowercases a query into indexable tokens, dropping stopwords.
 func ftsTokens(q string) []string {
@@ -1335,7 +1351,7 @@ func (s *Store) SearchDocuments(projectID, query string, limit int) ([]*model.Do
 	for _, h := range hits {
 		var d model.DocumentSummary
 		var created, updated int64
-		err := s.db.QueryRow(`SELECT id, project_id, session_id, title, kind, filename, LENGTH(content), created_at, updated_at
+		err := s.db.QueryRow(`SELECT id, project_id, session_id, title, kind, filename, LENGTH(CAST(content AS BLOB)), created_at, updated_at
 			FROM documents WHERE id=?`, h.id).Scan(&d.ID, &d.ProjectID, &d.SessionID, &d.Title, &d.Kind, &d.Filename, &d.Bytes, &created, &updated)
 		if err != nil {
 			continue

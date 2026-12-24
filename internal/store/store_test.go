@@ -369,6 +369,53 @@ func TestFTSSearchRanksAllTermThenAnyTerm(t *testing.T) {
 	}
 }
 
+func TestParseDocKindHasSearchTermsAndDocBytes(t *testing.T) {
+	for in, want := range map[string]string{
+		"plan": "plan", "IMPLEMENTATION_PLAN": "plan", "review": "literature_review",
+		"paper": "research_paper", "design": "design_doc", "memo": "memo", "note": "memo",
+	} {
+		got, ok := ParseDocKind(in)
+		if !ok || got != want {
+			t.Errorf("ParseDocKind(%q) = %q, %v; want %q", in, got, ok, want)
+		}
+	}
+	if _, ok := ParseDocKind("paln"); ok {
+		t.Error("ParseDocKind should reject unknown kinds")
+	}
+	if got := NormalizeDocKind("paln"); got != model.DocKindMemo {
+		t.Errorf("NormalizeDocKind unknown = %q, want memo", got)
+	}
+
+	for q, want := range map[string]bool{
+		"speculative decoding": true, "ai": true, "n-gram": true,
+		"C++ -- ?": false, "the of and": false, "   ": false,
+	} {
+		if got := HasSearchTerms(q); got != want {
+			t.Errorf("HasSearchTerms(%q) = %v, want %v", q, got, want)
+		}
+	}
+
+	st := newTestStore(t)
+	pr, _ := st.CreateProject(t.TempDir(), "")
+	content := "# Émile — KV cache\n\nNaïve résumé about KV.\n"
+	doc := &model.Document{ProjectID: pr.ID, Title: "Unicode", Kind: model.DocKindReview, Content: content}
+	if err := st.SaveDocument(doc); err != nil {
+		t.Fatal(err)
+	}
+	wantBytes := len([]byte(content))
+	if wantBytes <= len([]rune(content)) {
+		t.Fatalf("test content must contain multibyte runes (bytes=%d runes=%d)", wantBytes, len([]rune(content)))
+	}
+	docs, err := st.ListDocuments(pr.ID)
+	if err != nil || len(docs) != 1 || docs[0].Bytes != wantBytes {
+		t.Fatalf("ListDocuments bytes = %+v, %v; want %d", docs, err, wantBytes)
+	}
+	hits, err := st.SearchDocuments(pr.ID, "KV", 5)
+	if err != nil || len(hits) != 1 || hits[0].Bytes != wantBytes {
+		t.Fatalf("SearchDocuments bytes = %+v, %v; want %d", hits, err, wantBytes)
+	}
+}
+
 func TestSessionsMessages(t *testing.T) {
 	st := newTestStore(t)
 	pr, _ := st.CreateProject(t.TempDir(), "")

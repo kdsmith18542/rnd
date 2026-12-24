@@ -6,7 +6,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/keith/rnd/internal/mcp"
-	"github.com/keith/rnd/internal/model"
 )
 
 func newMCPCmd() *cobra.Command {
@@ -27,7 +26,8 @@ Only JSON-RPC messages are written to stdout. Register it with your harness, e.g
   opencode mcp add rnd -- rnd mcp
 
 or point the harness at "rnd mcp" in its MCP config. The default project for
-library tools is the directory the server is started in (override with --project).`,
+library tools is --project, else RND_PROJECT, the configured default project,
+or the directory the server is started in.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rt, err := BuildRuntime()
@@ -36,17 +36,9 @@ library tools is the directory the server is started in (override with --project
 			}
 			defer rt.Close()
 
-			var pr *model.Project
-			ref := projectRef
-			if ref == "" {
-				if wd, werr := os.Getwd(); werr == nil {
-					ref = wd
-				}
-			}
-			if ref != "" {
-				if p, perr := resolveProject(rt, ref); perr == nil {
-					pr = p
-				}
+			pr, err := resolveProject(rt, projectRef)
+			if err != nil {
+				return err
 			}
 			srv := mcp.New(rt.Store, rt.Research, pr)
 			ctx, stop := signalContext()
@@ -54,6 +46,6 @@ library tools is the directory the server is started in (override with --project
 			return srv.Serve(ctx, os.Stdin, os.Stdout)
 		},
 	}
-	cmd.Flags().StringVar(&projectRef, "project", "", "Default project ID or path for library/document tools (default: current directory)")
+	cmd.Flags().StringVar(&projectRef, "project", "", "Default project ID or path for library/document tools (default: RND_PROJECT, configured default, or current directory)")
 	return cmd
 }

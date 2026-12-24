@@ -6,6 +6,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -76,6 +77,20 @@ func printJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	return enc.Encode(v)
+}
+
+// validateSearchQuery rejects blank queries and queries with nothing an FTS
+// index can match (punctuation only, single characters or stopwords) so CLI
+// users get an explicit error instead of a misleading empty result.
+func validateSearchQuery(query string) error {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return errors.New("search query is required")
+	}
+	if !store.HasSearchTerms(query) {
+		return fmt.Errorf("query %q has no searchable terms (use a word of 2+ letters/digits that is not a stopword)", query)
+	}
+	return nil
 }
 
 func splitCSV(s string) []string {

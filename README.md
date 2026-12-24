@@ -79,8 +79,9 @@ Environment overrides: `OPENCODE_API_KEY`, `OPENROUTER_API_KEY`, `MIMO_API_KEY`,
 `SEMANTIC_SCHOLAR_API_KEY` / `RND_S2_API_KEY`, `RND_OPENALEX_EMAIL`,
 `RND_DEFAULT_MODEL`, `RND_ENABLE_MOCK=1`, `RND_CONFIG_DIR`, `RND_DATA_DIR`,
 `RND_DB`, `RND_CONFIG`. `RND_PROJECT` (project ID or path) picks the project
-for CLI commands when `-p/--project` is omitted; otherwise the configured
-`default_project_id` or the current directory is used.
+for CLI commands when `-p/--project` is omitted, and is the default project for
+`rnd mcp`; otherwise the configured `default_project_id` or the current
+directory is used.
 
 ---
 
@@ -128,8 +129,8 @@ rnd library list [-p <project>] [--status S] [--json] [--brief]
 rnd library search <query...> [-p <project>] [--status S] [--tag T] [--limit 10] [--json] [--brief]
 rnd library note <paper_id> "finding to remember"
 rnd library remove <paper_id>
-rnd doc list [-p <project>] [--json]
-rnd doc search <query...> [-p <project>] [--limit 10] [--json]
+rnd doc list [-p <project>] [--kind K] [--json]
+rnd doc search <query...> [-p <project>] [--kind K] [--limit 10] [--json]
 rnd doc show <document-id> [--json]               # print Markdown to stdout (alias: read, cat)
 rnd doc import brief.md --kind literature_review [--title T] [-p <project>]
 rnd doc export <document-id> [-o out.md|-]        # default: <project>/rnd-docs/<filename>; - = stdout
@@ -146,6 +147,9 @@ Add `--brief` to trim it for agent harnesses: `rnd search`, `rnd paper`,
 `rnd citations`, `rnd references`, `rnd recommend`, `rnd library list` and
 `rnd library search` drop abstracts (and long author lists) and return flat,
 compact records; `rnd library … --brief` also trims notes to 500 characters.
+`rnd doc list/search` accept `--kind` (`research_paper`, `design_doc`, `plan`,
+`literature_review`, `memo`, plus aliases like `review`). Blank, stopword-only
+or punctuation-only search queries are rejected with an explicit error.
 `rnd search` with no `--source` queries all three sources.
 
 ### Using rnd from coding agent harnesses
@@ -278,9 +282,11 @@ project isolation), research merging/caching/fallbacks with fake source
 servers, the OpenAI-compatible streaming client (tool calls, reasoning, retries,
 error envelopes), the analyst loop (documents, research and search tools,
 query-relevant system prompt selection, read-only confinement, compaction,
-interruption), the MCP protocol (including search tools), and the HTTP API
-(auth, masking, projects, library/document search, documents, sessions with the
-offline mock provider, SSE).
+interruption), the CLI (`doc show`, stdout export, `--brief` JSON, kind/status
+filters, query validation, `RND_PROJECT` precedence), the MCP protocol
+(including search tools), and the HTTP API (auth, masking, projects,
+library/document search, documents, sessions with the offline mock provider,
+SSE).
 
 ---
 

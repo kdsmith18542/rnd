@@ -196,6 +196,203 @@ func TestDocShowExportAndBriefSearch(t *testing.T) {
 	}
 }
 
+func TestCLIQueryValidationAndKindFilters(t *testing.T) {
+	setupCLIEnv(t)
+	work := t.TempDir()
+	t.Chdir(work)
+	projectDir := filepath.Join(work, "proj")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "README.md"), []byte("# Demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := runCLI(t, "project", "add", projectDir, "--name", "Demo"); err != nil {
+		t.Fatalf("project add: %v (%s)", err, out)
+	}
+	cfg, err := config.LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects, err := st.ListProjects()
+	if err != nil || len(projects) != 1 {
+		t.Fatalf("projects = %v, %v", projects, err)
+	}
+	pr := projects[0]
+
+	p1, err := st.SavePaper(&model.Paper{Title: "Speculative Decoding on Home Routers", ArxivID: "2401.60001", Year: 2025})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddToLibrary(pr.ID, p1, "reading", "speculation"); err != nil {
+		t.Fatal(err)
+	}
+	reviewDoc := &model.Document{ProjectID: pr.ID, Title: "KV Review", Kind: model.DocKindReview, Content: "# KV Review\n\nKvTrail details.\n"}
+	if err := st.SaveDocument(reviewDoc); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	// Invalid --kind is rejected for import instead of silently becoming memo.
+	planFile := filepath.Join(work, "plan-utf8.md")
+	planContent := "# Émile Plan — KvTrail\n\nThe KvTrail study covers privacy.\n"
+	if err := os.WriteFile(planFile, []byte(planContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runCLI(t, "doc", "import", planFile, "-p", pr.ID, "--kind", "paln"); err == nil || !strings.Contains(err.Error(), "invalid kind") {
+		t.Fatalf("import invalid kind err = %v", err)
+	}
+	if out, _, err := runCLI(t, "doc", "import", planFile, "-p", pr.ID, "--kind", "plan", "--filename", "plan-utf8.md"); err != nil {
+		t.Fatalf("import plan: %v (%s)", err, out)
+	}
+
+	// doc list --kind filters and reports byte length (not rune count).
+	got, _, err := runCLI(t, "doc", "list", "-p", pr.ID, "--kind", "plan", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dl struct {
+		Documents []map[string]any `json:"documents"`
+	}
+	if err := json.Unmarshal([]byte(got), &dl); err != nil {
+		t.Fatalf("doc list --kind: %v (%s)", err, got)
+	}
+	if len(dl.Documents) != 1 || dl.Documents[0]["filename"] != "plan-utf8.md" || dl.Documents[0]["kind"] != "plan" {
+		t.Fatalf("doc list --kind = %s", got)
+	}
+	if gotBytes, _ := dl.Documents[0]["bytes"].(float64); int(gotBytes) != len([]byte(planContent)) {
+		t.Errorf("document bytes = %v, want byte length %d (rune length %d)", dl.Documents[0]["bytes"], len([]byte(planContent)), len([]rune(planContent)))
+	}
+	if _, _, err := runCLI(t, "doc", "list", "-p", pr.ID, "--kind", "bogus"); err == nil || !strings.Contains(err.Error(), "invalid kind") {
+		t.Fatalf("doc list invalid kind err = %v", err)
+	}
+	if _, _, err := runCLI(t, "doc", "search", "KvTrail", "-p", pr.ID, "--kind", "bogus"); err == nil || !strings.Contains(err.Error(), "invalid kind") {
+		t.Fatalf("doc search invalid kind err = %v", err)
+	}
+
+	// doc search --kind narrows results; aliases like "review" are accepted.
+	parseSearch := func(out string) []map[string]any {
+		t.Helper()
+		var res struct {
+			Count     int              `json:"count"`
+			Documents []map[string]any `json:"documents"`
+		}
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatalf("doc search json: %v (%s)", err, out)
+		}
+		if res.Count != len(res.Documents) {
+			t.Fatalf("count mismatch: %s", out)
+		}
+		return res.Documents
+	}
+	got, _, err = runCLI(t, "doc", "search", "KvTrail", "-p", pr.ID, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if docs := parseSearch(got); len(docs) != 2 {
+		t.Fatalf("unfiltered doc search = %s", got)
+	}
+	got, _, err = runCLI(t, "doc", "search", "KvTrail", "-p", pr.ID, "--kind", "plan", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if docs := parseSearch(got); len(docs) != 1 || docs[0]["kind"] != "plan" {
+		t.Fatalf("doc search --kind plan = %s", got)
+	}
+	got, _, err = runCLI(t, "doc", "search", "KvTrail", "-p", pr.ID, "--kind", "review", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if docs := parseSearch(got); len(docs) != 1 || docs[0]["id"] != reviewDoc.ID {
+		t.Fatalf("doc search --kind review = %s", got)
+	}
+
+	// Blank, punctuation-only and stopword-only queries are explicit errors.
+	for _, args := range [][]string{
+		{"doc", "search", "   ", "-p", pr.ID},
+		{"library", "search", "   ", "-p", pr.ID},
+		{"library", "search", "C++ -- ?", "-p", pr.ID},
+		{"doc", "search", "the of and", "-p", pr.ID},
+	} {
+		if _, _, err := runCLI(t, args...); err == nil {
+			t.Errorf("%v should fail", args)
+		} else if !strings.Contains(err.Error(), "search") && !strings.Contains(err.Error(), "searchable") {
+			t.Errorf("%v err = %v", args, err)
+		}
+	}
+
+	// library list validates and normalises --status, with correct plural.
+	if _, _, err := runCLI(t, "library", "list", "-p", pr.ID, "--status", "bogus"); err == nil || !strings.Contains(err.Error(), "invalid status") {
+		t.Fatalf("library list invalid status err = %v", err)
+	}
+	got, _, err = runCLI(t, "library", "list", "-p", pr.ID, "--status", "READING")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "(1 paper)") || !strings.Contains(got, "Speculative Decoding on Home Routers") {
+		t.Fatalf("library list --status READING = %s", got)
+	}
+	got, _, err = runCLI(t, "library", "list", "-p", pr.ID, "--status", "used")
+	if err != nil || !strings.Contains(got, "No library papers with status \"used\"") {
+		t.Fatalf("library list filtered empty = %q, %v", got, err)
+	}
+}
+
+func TestResolveProjectPrecedence(t *testing.T) {
+	setupCLIEnv(t)
+	rt, err := BuildRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	prA, err := rt.Store.CreateProject(t.TempDir(), "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prB, err := rt.Store.CreateProject(t.TempDir(), "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prC, err := rt.Store.CreateProject(t.TempDir(), "C")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// --project flag beats everything.
+	t.Setenv("RND_PROJECT", prB.ID)
+	if _, err := rt.Cfg.Update(func(c *config.Config) error { c.DefaultProjectID = prA.ID; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveProject(rt, prC.ID); err != nil || got.ID != prC.ID {
+		t.Fatalf("flag project = %v, %v; want %s", got, err, prC.ID)
+	}
+	// RND_PROJECT (path or ID) beats the configured default.
+	if got, err := resolveProject(rt, ""); err != nil || got.ID != prB.ID {
+		t.Fatalf("RND_PROJECT id = %v, %v; want %s", got, err, prB.ID)
+	}
+	t.Setenv("RND_PROJECT", prB.Path)
+	if got, err := resolveProject(rt, ""); err != nil || got.ID != prB.ID {
+		t.Fatalf("RND_PROJECT path = %v, %v; want %s", got, err, prB.ID)
+	}
+	// Configured default when RND_PROJECT is empty.
+	t.Setenv("RND_PROJECT", "")
+	if got, err := resolveProject(rt, ""); err != nil || got.ID != prA.ID {
+		t.Fatalf("configured default = %v, %v; want %s", got, err, prA.ID)
+	}
+	// Current directory fallback when neither is set.
+	if _, err := rt.Cfg.Update(func(c *config.Config) error { c.DefaultProjectID = ""; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(prC.Path)
+	if got, err := resolveProject(rt, ""); err != nil || got.ID != prC.ID {
+		t.Fatalf("cwd fallback = %v, %v; want %s", got, err, prC.ID)
+	}
+}
+
 func TestBriefHelpers(t *testing.T) {
 	p := &model.Paper{
 		ID: "arxiv:2401.1", Title: "Brief Paper", Year: 2025, Venue: "Conf", CitationCnt: 7, TLDR: "Short take", Abstract: "SHOULD BE OMITTED",

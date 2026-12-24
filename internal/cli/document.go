@@ -21,12 +21,16 @@ func newDocumentCmd() *cobra.Command {
 		Long:    "List, search, show, import, export and remove Markdown deliverables stored in a project's Documents.\nThe built-in analyst writes documents with its write_document tool; these commands let\nyou bring in existing Markdown files, read or search them by content and export documents into <project>/rnd-docs/.",
 	}
 
-	var listProject string
+	var listProject, listKind string
 	var listJSON bool
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List documents in a project",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			kindFilter, err := parseDocKindFlag(listKind)
+			if err != nil {
+				return err
+			}
 			return withRuntime(func(rt *Runtime) error {
 				pr, err := resolveProject(rt, listProject)
 				if err != nil {
@@ -36,23 +40,35 @@ func newDocumentCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if listJSON {
-					return printJSON(cmd.OutOrStdout(), map[string]any{"project_id": pr.ID, "documents": docs})
+				filtered := make([]*model.DocumentSummary, 0, len(docs))
+				for _, d := range docs {
+					if kindFilter != "" && d.Kind != kindFilter {
+						continue
+					}
+					filtered = append(filtered, d)
 				}
-				if len(docs) == 0 {
-					fmt.Fprintf(cmd.OutOrStdout(), "No documents in %s.\n", pr.Name)
+				if listJSON {
+					return printJSON(cmd.OutOrStdout(), map[string]any{"project_id": pr.ID, "documents": filtered})
+				}
+				if len(filtered) == 0 {
+					if kindFilter != "" {
+						fmt.Fprintf(cmd.OutOrStdout(), "No documents of kind %q in %s.\n", kindFilter, pr.Name)
+					} else {
+						fmt.Fprintf(cmd.OutOrStdout(), "No documents in %s.\n", pr.Name)
+					}
 					return nil
 				}
 				tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 				fmt.Fprintln(tw, "ID\tKIND\tTITLE\tFILE\tBYTES\tUPDATED")
-				for _, d := range docs {
+				for _, d := range filtered {
 					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n", d.ID, d.Kind, d.Title, d.Filename, d.Bytes, d.UpdatedAt.Format("2006-01-02 15:04"))
 				}
 				return tw.Flush()
 			})
 		},
 	}
-	listCmd.Flags().StringVarP(&listProject, "project", "p", "", "Project ID or path (default: current directory)")
+	listCmd.Flags().StringVarP(&listProject, "project", "p", "", "Project ID or path (default: RND_PROJECT, configured default, or current directory)")
+	listCmd.Flags().StringVar(&listKind, "kind", "", "Filter by kind: research_paper, design_doc, plan, literature_review, memo")
 	listCmd.Flags().BoolVar(&listJSON, "json", false, "Output JSON")
 	cmd.AddCommand(listCmd)
 
@@ -88,7 +104,14 @@ func newDocumentCmd() *cobra.Command {
 				stem := strings.TrimSuffix(filepath.Base(args[0]), filepath.Ext(args[0]))
 				title = strings.ReplaceAll(stem, "-", " ")
 			}
-			kind := store.NormalizeDocKind(importKind)
+			kind := model.DocKindMemo
+			if strings.TrimSpace(importKind) != "" {
+				k, ok := store.ParseDocKind(importKind)
+				if !ok {
+					return fmt.Errorf("invalid kind %q (valid: research_paper, design_doc, plan, literature_review, memo)", importKind)
+				}
+				kind = k
+			}
 			return withRuntime(func(rt *Runtime) error {
 				pr, err := resolveProject(rt, importProject)
 				if err != nil {
@@ -109,7 +132,7 @@ func newDocumentCmd() *cobra.Command {
 			})
 		},
 	}
-	importCmd.Flags().StringVarP(&importProject, "project", "p", "", "Project ID or path (default: current directory)")
+	importCmd.Flags().StringVarP(&importProject, "project", "p", "", "Project ID or path (default: RND_PROJECT, configured default, or current directory)")
 	importCmd.Flags().StringVar(&importTitle, "title", "", "Document title (default: first Markdown heading or file name)")
 	importCmd.Flags().StringVar(&importKind, "kind", "", "Document kind: research_paper, design_doc, plan, literature_review, memo (default: memo)")
 	importCmd.Flags().StringVar(&importFilename, "filename", "", "Export file name (default: slug of the title)")
@@ -204,7 +227,7 @@ func newDocumentCmd() *cobra.Command {
 	})
 
 	// search
-	var searchProject string
+	var searchProject, searchKind string
 	var searchLimit int
 	var searchJSON bool
 	searchCmd := &cobra.Command{
@@ -213,21 +236,42 @@ func newDocumentCmd() *cobra.Command {
 		Long:  "Full-text search (SQLite FTS5) over a project's Markdown deliverables. Returns document metadata and a highlighted snippet around the match.\nDocuments matching all terms come first; remaining any-term matches follow in relevance order.",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			query := strings.Join(args, " ")
+			query := strings.TrimSpace(strings.Join(args, " "))
+			if err := validateSearchQuery(query); err != nil {
+				return err
+			}
+			kindFilter, err := parseDocKindFlag(searchKind)
+			if err != nil {
+				return err
+			}
 			if searchLimit <= 0 {
 				searchLimit = 10
 			}
 			if searchLimit > 50 {
 				searchLimit = 50
 			}
+			fetchLimit := searchLimit
+			if kindFilter != "" {
+				fetchLimit = 50
+			}
 			return withRuntime(func(rt *Runtime) error {
 				pr, err := resolveProject(rt, searchProject)
 				if err != nil {
 					return err
 				}
-				docs, err := rt.Store.SearchDocuments(pr.ID, query, searchLimit)
+				hits, err := rt.Store.SearchDocuments(pr.ID, query, fetchLimit)
 				if err != nil {
 					return err
+				}
+				docs := make([]*model.DocumentSummary, 0, len(hits))
+				for _, d := range hits {
+					if kindFilter != "" && d.Kind != kindFilter {
+						continue
+					}
+					docs = append(docs, d)
+					if len(docs) >= searchLimit {
+						break
+					}
 				}
 				if searchJSON {
 					return printJSON(cmd.OutOrStdout(), map[string]any{"project_id": pr.ID, "query": query, "count": len(docs), "documents": docs})
@@ -252,10 +296,24 @@ func newDocumentCmd() *cobra.Command {
 			})
 		},
 	}
-	searchCmd.Flags().StringVarP(&searchProject, "project", "p", "", "Project ID or path (default: current directory)")
+	searchCmd.Flags().StringVarP(&searchProject, "project", "p", "", "Project ID or path (default: RND_PROJECT, configured default, or current directory)")
+	searchCmd.Flags().StringVar(&searchKind, "kind", "", "Filter by kind: research_paper, design_doc, plan, literature_review, memo")
 	searchCmd.Flags().IntVar(&searchLimit, "limit", 10, "Maximum documents (1-50)")
 	searchCmd.Flags().BoolVar(&searchJSON, "json", false, "Output JSON")
 	cmd.AddCommand(searchCmd)
 
 	return cmd
+}
+
+// parseDocKindFlag validates an optional --kind value; it returns "" when the
+// flag was not given.
+func parseDocKindFlag(flag string) (string, error) {
+	if strings.TrimSpace(flag) == "" {
+		return "", nil
+	}
+	k, ok := store.ParseDocKind(flag)
+	if !ok {
+		return "", fmt.Errorf("invalid kind %q (valid: research_paper, design_doc, plan, literature_review, memo)", flag)
+	}
+	return k, nil
 }

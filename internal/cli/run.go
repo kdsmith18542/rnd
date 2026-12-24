@@ -181,7 +181,7 @@ Use "-" or no arguments to read the prompt from stdin.`,
 			return runErr
 		},
 	}
-	cmd.Flags().StringVarP(&projectRef, "project", "p", "", "Project ID or path (default: current directory)")
+	cmd.Flags().StringVarP(&projectRef, "project", "p", "", "Project ID or path (default: RND_PROJECT, configured default, or current directory)")
 	cmd.Flags().StringVarP(&modelRef, "model", "m", "", "Model reference: provider/model (e.g. opencode-go/<id>, openrouter/<vendor>/<id>, mimo/mimo-v2.6-pro, mock/analyst)")
 	cmd.Flags().StringVar(&sessionID, "session", "", "Continue an existing session by ID (new session if omitted)")
 	return cmd
