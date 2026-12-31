@@ -40,8 +40,8 @@ Download the latest Linux or macOS binary (`amd64` or `arm64`) from
 [GitHub Releases](https://github.com/kdsmith18542/rnd/releases), then run it:
 
 ```bash
-tar -xzf rnd_0.2.0_linux_amd64.tar.gz   # choose your OS/arch
-cd rnd_0.2.0_linux_amd64
+tar -xzf rnd_0.3.0_linux_amd64.tar.gz   # choose your OS/arch
+cd rnd_0.3.0_linux_amd64
 ./rnd gui
 ```
 
@@ -130,8 +130,9 @@ Please report security issues privately — see [SECURITY.md](SECURITY.md).
 - Semantic Scholar citations/recommendations need a free API key for reliable
   use (OpenAlex fallbacks are used otherwise).
 - MiMo Token Plan usage is shown in MiMo's console, not fetched by rnd.
-- No GitHub integration yet. Planned next: import repo metadata and issues as
-  read-only project context, and link documents to issues/PRs.
+- GitHub integration is read-only: the analyst can inspect repository metadata,
+  issues and pull requests via `GITHUB_TOKEN`/`GH_TOKEN` (or `gh auth`), and
+  cite issue/PR links. Linking documents to issues/PRs is not implemented yet.
 - Possible later work: bibliography insertion into documents, Zotero import,
   PDF annotation, in-GUI document editing, citation verification, additional
   sources (PubMed/Europe PMC, Crossref, DBLP, Hugging Face), multi-user/remote

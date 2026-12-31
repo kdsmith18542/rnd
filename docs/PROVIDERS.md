@@ -54,6 +54,7 @@ tool/document pipeline.
 | `RND_DB` | SQLite database path override |
 | `RND_CONFIG` | Config file path override |
 | `RND_PROJECT` | Default project ID or path for CLI/MCP commands |
+| `GITHUB_TOKEN` / `GH_TOKEN` | Optional GitHub token for read-only project context (issues/PRs); if unset, `gh auth token` is tried, then unauthenticated public access |
 
 `RND_PROJECT` picks the project for CLI commands when `-p/--project` is omitted
 and is the default project for `rnd mcp`; otherwise the configured
