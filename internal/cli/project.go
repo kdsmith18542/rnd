@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
@@ -13,18 +12,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/kdsmith18542/rnd/internal/cite"
+	"github.com/kdsmith18542/rnd/internal/github"
 	"github.com/kdsmith18542/rnd/internal/model"
 )
-
-func gitRemote(dir string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "remote", "get-url", "origin").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
 
 func newProjectCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -42,7 +32,7 @@ func newProjectCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if remote := gitRemote(pr.Path); remote != "" {
+				if remote := github.RemoteURL(pr.Path); remote != "" {
 					pr.RepoURL = remote
 					_ = rt.Store.UpdateProject(pr)
 				}

@@ -13,9 +13,12 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kdsmith18542/rnd/internal/version"
 )
 
 const DefaultBaseURL = "https://api.github.com"
@@ -23,7 +26,7 @@ const DefaultBaseURL = "https://api.github.com"
 // Client is a minimal read-only GitHub API client with an in-memory TTL cache.
 type Client struct {
 	baseURL    string
-	token      string
+	token      func() string
 	httpClient *http.Client
 	mu         sync.Mutex
 	cache      map[string]cacheEntry
@@ -36,16 +39,21 @@ type cacheEntry struct {
 }
 
 // New creates a client using GITHUB_TOKEN or GH_TOKEN, falling back to
-// `gh auth token` when available, then unauthenticated requests.
+// `gh auth token` when available, then unauthenticated requests. The token is
+// looked up on the first request, so startup never waits for the gh CLI.
 func New() *Client {
-	token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
-	if token == "" {
-		token = strings.TrimSpace(os.Getenv("GH_TOKEN"))
+	c := NewWithBase(DefaultBaseURL, "")
+	c.token = sync.OnceValue(lookupToken)
+	return c
+}
+
+func lookupToken() string {
+	for _, name := range []string{"GITHUB_TOKEN", "GH_TOKEN"} {
+		if token := strings.TrimSpace(os.Getenv(name)); token != "" {
+			return token
+		}
 	}
-	if token == "" {
-		token = ghAuthToken()
-	}
-	return NewWithBase(DefaultBaseURL, token)
+	return ghAuthToken()
 }
 
 // NewWithBase creates a client with an explicit API base URL and token. It is
@@ -55,19 +63,22 @@ func NewWithBase(baseURL, token string) *Client {
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
+	token = strings.TrimSpace(token)
 	return &Client{
 		baseURL:    baseURL,
-		token:      strings.TrimSpace(token),
+		token:      func() string { return token },
 		httpClient: &http.Client{Timeout: 20 * time.Second},
 		cache:      make(map[string]cacheEntry),
 		now:        time.Now,
 	}
 }
 
+// ghAuthToken pins the host: gh may default to a GitHub Enterprise host, whose
+// token must not be sent to api.github.com.
 func ghAuthToken() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "gh", "auth", "token").Output()
+	out, err := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com").Output()
 	if err != nil {
 		return ""
 	}
@@ -137,9 +148,17 @@ type BranchRef struct {
 	SHA string `json:"sha"`
 }
 
+var (
+	reOwnerName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	reRepoName  = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+)
+
 func validateRepoArgs(owner, repo string) error {
 	if strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" {
 		return errors.New("github owner and repository are required")
+	}
+	if !reOwnerName.MatchString(owner) || !reRepoName.MatchString(repo) || repo == "." || repo == ".." {
+		return fmt.Errorf("invalid github repository %q", owner+"/"+repo)
 	}
 	return nil
 }
@@ -182,10 +201,10 @@ func (c *Client) get(ctx context.Context, path string, ttl time.Duration) ([]byt
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "rnd/0.3 (+https://github.com/kdsmith18542/rnd)")
+	req.Header.Set("User-Agent", "rnd/"+version.Version+" (+https://github.com/kdsmith18542/rnd)")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if token := c.token(); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -221,11 +240,14 @@ func githubAPIError(resp *http.Response, raw []byte) error {
 		return fmt.Errorf("github authentication failed (%s); check GITHUB_TOKEN/GH_TOKEN", msg)
 	case http.StatusNotFound:
 		return fmt.Errorf("github: %s (repository not found or private; set GITHUB_TOKEN/GH_TOKEN or run `gh auth login`)", msg)
-	case http.StatusForbidden:
-		if resp.Header.Get("X-RateLimit-Remaining") == "0" {
+	case http.StatusForbidden, http.StatusTooManyRequests:
+		retryAfter := resp.Header.Get("Retry-After")
+		if resp.StatusCode == http.StatusTooManyRequests || retryAfter != "" || resp.Header.Get("X-RateLimit-Remaining") == "0" {
 			hint := ""
-			if reset := resp.Header.Get("X-RateLimit-Reset"); reset != "" {
-				hint = " until reset " + reset
+			if secs, err := strconv.Atoi(retryAfter); err == nil {
+				hint = fmt.Sprintf("; retry after %ds", secs)
+			} else if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+				hint = " until " + time.Unix(reset, 0).UTC().Format(time.RFC3339)
 			}
 			return fmt.Errorf("github API rate limit exceeded%s; set GITHUB_TOKEN or run `gh auth login` for a higher limit", hint)
 		}
@@ -250,37 +272,53 @@ func (c *Client) Repo(ctx context.Context, owner, repo string) (*Repo, error) {
 	return &out, nil
 }
 
+const (
+	issuesPageSize = 50
+	maxIssuePages  = 5
+)
+
 // Issues returns issues (excluding pull requests) updated most recently first.
-func (c *Client) Issues(ctx context.Context, owner, repo, state string, limit int) ([]Issue, error) {
+// GitHub's issues endpoint mixes in pull requests, so further pages are read
+// until limit issues are found. incomplete reports that the page cap was
+// reached first and older issues may exist.
+func (c *Client) Issues(ctx context.Context, owner, repo, state string, limit int) (issues []Issue, incomplete bool, err error) {
 	if err := validateRepoArgs(owner, repo); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	st, err := normalizeState(state)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	limit = clampLimit(limit)
-	path := fmt.Sprintf("/repos/%s/%s/issues?state=%s&sort=updated&direction=desc&per_page=%d",
-		url.PathEscape(owner), url.PathEscape(repo), st, limit)
-	raw, err := c.get(ctx, path, 2*time.Minute)
-	if err != nil {
-		return nil, err
-	}
-	var all []Issue
-	if err := json.Unmarshal(raw, &all); err != nil {
-		return nil, fmt.Errorf("decode github issues: %w", err)
-	}
-	out := make([]Issue, 0, len(all))
-	for _, is := range all {
-		if len(is.PullRequest) > 0 && string(is.PullRequest) != "null" {
-			continue
+	out := make([]Issue, 0, limit)
+	seen := make(map[int]bool)
+	for page := 1; page <= maxIssuePages; page++ {
+		path := fmt.Sprintf("/repos/%s/%s/issues?state=%s&sort=updated&direction=desc&per_page=%d&page=%d",
+			url.PathEscape(owner), url.PathEscape(repo), st, issuesPageSize, page)
+		raw, err := c.get(ctx, path, 2*time.Minute)
+		if err != nil {
+			return nil, false, err
 		}
-		out = append(out, is)
-		if len(out) >= limit {
-			break
+		var batch []Issue
+		if err := json.Unmarshal(raw, &batch); err != nil {
+			return nil, false, fmt.Errorf("decode github issues: %w", err)
+		}
+		for _, is := range batch {
+			// An issue can move between pages when it is updated mid-listing.
+			if seen[is.Number] || (len(is.PullRequest) > 0 && string(is.PullRequest) != "null") {
+				continue
+			}
+			seen[is.Number] = true
+			out = append(out, is)
+			if len(out) == limit {
+				return out, false, nil
+			}
+		}
+		if len(batch) < issuesPageSize {
+			return out, false, nil
 		}
 	}
-	return out, nil
+	return out, true, nil
 }
 
 // PullRequests returns pull requests updated most recently first.
@@ -310,13 +348,14 @@ func (c *Client) PullRequests(ctx context.Context, owner, repo, state string, li
 }
 
 var (
-	reSCPRepo   = regexp.MustCompile(`^(?:[^@\s]+@)?(?:www\.)?github\.com:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$`)
+	reSCPRepo   = regexp.MustCompile(`(?i)^(?:[^@\s/]+@)?(?:www\.)?github\.com:/?([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$`)
 	reGitSuffix = regexp.MustCompile(`(?i)\.git$`)
 )
 
 // ParseRepoURL extracts owner and repository from common GitHub remote URLs:
 // https://github.com/owner/repo(.git), git@github.com:owner/repo.git,
-// ssh://git@github.com/owner/repo.git and github.com/owner/repo.
+// ssh://git@github.com/owner/repo.git, ssh://git@ssh.github.com:443/owner/repo.git
+// and github.com/owner/repo.
 func ParseRepoURL(raw string) (owner, repo string, ok bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -334,7 +373,7 @@ func ParseRepoURL(raw string) (owner, repo string, ok bool) {
 		return "", "", false
 	}
 	host := strings.ToLower(u.Hostname())
-	if host != "github.com" && host != "www.github.com" {
+	if host != "github.com" && host != "www.github.com" && host != "ssh.github.com" {
 		return "", "", false
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
@@ -349,7 +388,20 @@ func ParseRepoURL(raw string) (owner, repo string, ok bool) {
 	return owner, repo, true
 }
 
-// RemoteURL returns the origin remote URL of a git working tree, or "".
+var (
+	reHTTPUserinfo = regexp.MustCompile(`(?i)^(https?://)[^/?#]*@`)
+	reURLPassword  = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*://[^/?#:@]*):[^/?#]*@`)
+)
+
+// StripCredentials removes secrets embedded in a remote URL, such as
+// https://user:token@host/owner/repo. Plain SSH user names are kept.
+func StripCredentials(raw string) string {
+	s := reHTTPUserinfo.ReplaceAllString(strings.TrimSpace(raw), "$1")
+	return reURLPassword.ReplaceAllString(s, "$1@")
+}
+
+// RemoteURL returns the origin remote URL of a git working tree without
+// embedded credentials, or "".
 func RemoteURL(dir string) string {
 	if strings.TrimSpace(dir) == "" {
 		return ""
@@ -360,15 +412,19 @@ func RemoteURL(dir string) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	return StripCredentials(string(out))
 }
 
 // ResolveProjectRepo resolves the GitHub owner/repository for a project from
-// its stored repo URL or, when that is empty, its git origin remote.
+// its stored repo URL. When that is empty or not on GitHub (for example, the
+// project moved to GitHub after it was added), the current git origin is used.
 func ResolveProjectRepo(repoURL, projectPath string) (owner, repo string, err error) {
-	raw := strings.TrimSpace(repoURL)
-	if raw == "" {
-		raw = RemoteURL(projectPath)
+	raw := StripCredentials(repoURL)
+	if owner, repo, ok := ParseRepoURL(raw); ok {
+		return owner, repo, nil
+	}
+	if remote := RemoteURL(projectPath); remote != "" {
+		raw = remote
 	}
 	if raw == "" {
 		return "", "", errors.New("no GitHub repository configured: add a git origin remote pointing to github.com or set the project's repo URL")

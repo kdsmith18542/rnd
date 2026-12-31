@@ -22,6 +22,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -370,10 +371,18 @@ func inspectGit(ctx context.Context, dir string) GitInfo {
 		}
 	}
 	info.IsGit = true
+	filterEnv, err := disableRepoFilters(ctx, dir)
+	if err != nil {
+		// Fail closed: status and diff could run a repository's filter commands.
+		return info
+	}
+	runGit := func(ctx context.Context, dir string, args ...string) (string, error) {
+		return runGitEnv(ctx, dir, filterEnv, args...)
+	}
 	if out, err := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
 		info.Branch = strings.TrimSpace(out)
 	}
-	if out, err := runGit(ctx, dir, "status", "--porcelain=v1", "-b"); err == nil {
+	if out, err := runGit(ctx, dir, "status", "--porcelain=v1", "-b", "--ignore-submodules=dirty"); err == nil {
 		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 		if len(lines) > 0 && strings.HasPrefix(lines[0], "## ") {
 			lines = lines[1:]
@@ -384,9 +393,9 @@ func inspectGit(ctx context.Context, dir string) GitInfo {
 			info.Status = research.TruncateText(status, 4000)
 		}
 	}
-	if out, err := runGit(ctx, dir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "HEAD"); err == nil {
+	if out, err := runGit(ctx, dir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--ignore-submodules=dirty", "HEAD"); err == nil {
 		info.Diff = research.TruncateText(out, 60000)
-	} else if out, err := runGit(ctx, dir, "diff", "--no-color", "--no-ext-diff", "--no-textconv"); err == nil {
+	} else if out, err := runGit(ctx, dir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--ignore-submodules=dirty"); err == nil {
 		info.Diff = research.TruncateText(out, 60000)
 	}
 	if out, err := runGit(ctx, dir, "ls-files", "--others", "--exclude-standard"); err == nil {
@@ -395,7 +404,49 @@ func inspectGit(ctx context.Context, dir string) GitInfo {
 	return info
 }
 
+// disableRepoFilters returns environment overrides that turn off every filter
+// driver (filter.<name>.clean/smudge/process) defined by the repository's own
+// config. git runs those commands during status and diff. Drivers defined only
+// in the user's global config, such as Git LFS, keep working.
+func disableRepoFilters(ctx context.Context, dir string) ([]string, error) {
+	out, err := runGit(ctx, dir, "config", "-z", "--includes", "--show-scope", "--name-only", "--get-regexp", `^filter\.`)
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return nil, nil // no filters configured
+		}
+		return nil, err
+	}
+	// Append to any GIT_CONFIG_COUNT entries the user already exports.
+	n, _ := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT"))
+	var env []string
+	set := func(key, value string) {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", n, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, value))
+		n++
+	}
+	seen := map[string]bool{}
+	fields := strings.Split(out, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		scope, key := fields[i], fields[i+1]
+		dot := strings.LastIndex(key, ".")
+		if (scope != "local" && scope != "worktree") || dot < 0 || seen[key[:dot]] {
+			continue
+		}
+		driver := key[:dot]
+		seen[driver] = true
+		set(driver+".clean", "")
+		set(driver+".smudge", "")
+		set(driver+".process", "")
+		set(driver+".required", "false")
+	}
+	return append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n)), nil
+}
+
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
+	return runGitEnv(ctx, dir, nil, args...)
+}
+
+func runGitEnv(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	cleanDir := filepath.Clean(dir)
@@ -405,11 +456,14 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	// The project directory is a user-selected local path, not a command
 	// argument: pass it via cmd.Dir and keep git arguments fixed. Disable
 	// repository-controlled helpers (fsmonitor, external diff, textconv, pager,
-	// prompts) so inspecting an untrusted repository cannot execute commands.
+	// prompts, lazy fetches from promisor remotes) so inspecting an untrusted
+	// repository cannot execute commands. Content filters need extraEnv from
+	// disableRepoFilters; submodules, which have their own config, are not entered.
 	gitArgs := append([]string{"--no-pager", "-c", "core.fsmonitor=false"}, args...)
 	cmd := exec.CommandContext(cctx, "git", gitArgs...)
 	cmd.Dir = cleanDir
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1")
+	cmd.Env = append(cmd.Env, extraEnv...)
 	out, err := cmd.Output()
 	return string(out), err
 }

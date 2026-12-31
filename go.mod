@@ -2,6 +2,8 @@ module github.com/kdsmith18542/rnd
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	github.com/spf13/cobra v1.10.2
 	modernc.org/sqlite v1.64.0

@@ -17,8 +17,8 @@ There are **no shell or code-editing tools**.
 
 `project_repo`, `project_issues` and `project_pull_requests` read repository
 metadata, issues and pull requests from the GitHub REST API (read-only). The
-repository is resolved from the project's stored repo URL or its `git origin`
-remote, so a project cloned from GitHub works without extra configuration.
+repository is resolved from the project's stored repo URL or, when that is empty
+or not on GitHub, its current `git origin` remote, so a project cloned from GitHub works without extra configuration.
 
 - Public repositories work without a token (lower rate limit).
 - Set `GITHUB_TOKEN` or `GH_TOKEN` — or authenticate the `gh` CLI (`gh auth
