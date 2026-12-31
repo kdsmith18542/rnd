@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-31
+
+### Security
+
+- Inspecting a project's git state no longer runs content filters
+  (`filter.<name>.clean`/`process`) defined in the repository's own config, or
+  helpers configured inside submodules. The 0.3.1 hardening missed both.
+  Changes inside a submodule's working tree are no longer listed.
+- Credentials embedded in a git remote URL (`https://user:token@host/...`) are
+  removed before the URL is stored, printed or included in analyst tool errors.
+- The `gh auth token` fallback now asks for the github.com token explicitly, so
+  a GitHub Enterprise token is never sent to api.github.com.
+- Release binaries are built with Go 1.26.12 instead of 1.26.0, picking up the
+  standard library's security fixes. CI's govulncheck now scans that toolchain
+  rather than the latest stable Go.
+
+### Fixed
+
+- `project_issues` reads further pages when pull requests crowd out issues, and
+  says so when older issues may be missing.
+- A project whose stored repo URL is not on GitHub now falls back to its current
+  `origin`, and `ssh.github.com` and mixed-case SSH remotes are recognised.
+- GitHub rate-limit errors cover HTTP 429 and secondary limits, and show the
+  reset time in a readable form.
+- Startup no longer waits for the `gh` CLI; the token is looked up on first use.
+
 ## [0.3.1] - 2026-12-31
 
 ### Fixed

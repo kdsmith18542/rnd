@@ -2,9 +2,11 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +27,10 @@ func TestParseRepoURL(t *testing.T) {
 		{"ssh://git@github.com/owner/repo.git", "owner", "repo", true},
 		{"github.com/owner/repo", "owner", "repo", true},
 		{"https://www.github.com/owner/repo.GIT", "owner", "repo", true},
+		{"ssh://git@ssh.github.com:443/owner/repo.git", "owner", "repo", true},
+		{"git@GitHub.com:owner/repo.git", "owner", "repo", true},
+		{"https://user:tok@github.com/owner/repo.git", "owner", "repo", true},
+		{"https://evil.example/x@github.com:owner/repo", "", "", false},
 		{"https://gitlab.com/owner/repo", "", "", false},
 		{"https://github.com/owner", "", "", false},
 		{"", "", "", false},
@@ -57,7 +63,7 @@ func TestClientRequestsAndCache(t *testing.T) {
 			_, _ = w.Write([]byte(`{"full_name":"acme/demo","description":"Demo repo","default_branch":"main","html_url":"https://github.com/acme/demo","language":"Go","stargazers_count":42,"forks_count":3,"open_issues_count":7,"topics":["cli","research"]}`))
 		case "/repos/acme/demo/issues":
 			issueHits.Add(1)
-			if r.URL.Query().Get("state") != "open" || r.URL.Query().Get("per_page") != "5" {
+			if r.URL.Query().Get("state") != "open" || r.URL.Query().Get("page") != "1" {
 				t.Errorf("issues query = %q", r.URL.RawQuery)
 			}
 			_, _ = w.Write([]byte(`[
@@ -94,14 +100,14 @@ func TestClientRequestsAndCache(t *testing.T) {
 		t.Errorf("repo hits = %d, want 1 (cached)", repoHits.Load())
 	}
 
-	issues, err := c.Issues(ctx, "acme", "demo", "", 5)
+	issues, _, err := c.Issues(ctx, "acme", "demo", "", 5)
 	if err != nil {
 		t.Fatalf("Issues: %v", err)
 	}
 	if len(issues) != 2 || issues[0].Number != 1 || issues[1].Number != 3 || issues[0].User.Login != "alice" || issues[0].Labels[0].Name != "bug" {
 		t.Fatalf("issues = %+v", issues)
 	}
-	if _, err := c.Issues(ctx, "acme", "demo", "open", 5); err != nil {
+	if _, _, err := c.Issues(ctx, "acme", "demo", "open", 5); err != nil {
 		t.Fatal(err)
 	}
 	if issueHits.Load() != 1 {
@@ -122,7 +128,7 @@ func TestClientRequestsAndCache(t *testing.T) {
 		t.Errorf("pr hits = %d, want 1 (cached)", prHits.Load())
 	}
 
-	if _, err := c.Issues(ctx, "acme", "demo", "bogus", 5); err == nil {
+	if _, _, err := c.Issues(ctx, "acme", "demo", "bogus", 5); err == nil {
 		t.Error("invalid state should fail")
 	}
 	if _, err := c.Repo(ctx, "acme", "missing"); err == nil || !strings.Contains(err.Error(), "not found or private") {
@@ -145,7 +151,7 @@ func TestClientErrors(t *testing.T) {
 	defer srv.Close()
 	c := NewWithBase(srv.URL, "")
 	_, err := c.Repo(context.Background(), "acme", "limited")
-	if err == nil || !strings.Contains(err.Error(), "rate limit exceeded") || !strings.Contains(err.Error(), "1700000000") {
+	if err == nil || !strings.Contains(err.Error(), "rate limit exceeded") || !strings.Contains(err.Error(), "2023-11-14T22:13:20Z") {
 		t.Errorf("rate limit error = %v", err)
 	}
 	_, err = c.Repo(context.Background(), "acme", "bad")
@@ -176,5 +182,74 @@ func TestResolveProjectRepo(t *testing.T) {
 	}
 	if owner, repo, err := ResolveProjectRepo("", dir); err != nil || owner != "acme" || repo != "from-git" {
 		t.Fatalf("ResolveProjectRepo(remote) = %q, %q, %v", owner, repo, err)
+	}
+	// A stored non-GitHub URL is stale once origin points to GitHub.
+	if owner, repo, err := ResolveProjectRepo("https://gitlab.com/acme/old", dir); err != nil || owner != "acme" || repo != "from-git" {
+		t.Fatalf("ResolveProjectRepo(moved) = %q, %q, %v", owner, repo, err)
+	}
+	if out, err := exec.Command("git", "-C", dir, "remote", "set-url", "origin", "https://me:s3cret@gitlab.com/acme/x.git").CombinedOutput(); err != nil {
+		t.Fatalf("git remote set-url: %v %s", err, out)
+	}
+	if got := RemoteURL(dir); got != "https://gitlab.com/acme/x.git" {
+		t.Errorf("RemoteURL = %q", got)
+	}
+	if _, _, err := ResolveProjectRepo("", dir); err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("error must not leak credentials: %v", err)
+	}
+}
+
+func TestStripCredentials(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://github.com/a/b.git":           "https://github.com/a/b.git",
+		"https://user:tok@github.com/a/b.git":  "https://github.com/a/b.git",
+		"https://ghp_tok@github.com/a/b.git":   "https://github.com/a/b.git",
+		"https://user:p%zz@github.com/a/b.git": "https://github.com/a/b.git",
+		"https://user:p@ss@github.com/a/b.git": "https://github.com/a/b.git",
+		"ssh://git:pw@github.com/a/b.git":      "ssh://git@github.com/a/b.git",
+		"ssh://git@ssh.github.com:443/a/b.git": "ssh://git@ssh.github.com:443/a/b.git",
+		"git@github.com:a/b.git":               "git@github.com:a/b.git",
+		"https://github.com/a/b/tree/x@y":      "https://github.com/a/b/tree/x@y",
+		" https://github.com/a/b\n":            "https://github.com/a/b",
+	} {
+		if got := StripCredentials(in); got != want {
+			t.Errorf("StripCredentials(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestIssuesPagesPastPullRequests(t *testing.T) {
+	var hits atomic.Int64
+	issuePage := "2" // the page holding issues; the others are all pull requests
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		items := make([]map[string]any, issuesPageSize)
+		for i := range items {
+			items[i] = map[string]any{"number": page*1000 + i}
+			if r.URL.Query().Get("page") != issuePage {
+				items[i]["pull_request"] = map[string]any{"url": "x"}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(items)
+	}))
+	defer srv.Close()
+	issues, incomplete, err := NewWithBase(srv.URL, "").Issues(context.Background(), "acme", "demo", "", 5)
+	if err != nil || incomplete || len(issues) != 5 || issues[0].Number != 2000 || hits.Load() != 2 {
+		t.Fatalf("issues = %+v, incomplete %v, err %v, hits %d", issues, incomplete, err, hits.Load())
+	}
+	issuePage = "none"
+	hits.Store(0)
+	issues, incomplete, err = NewWithBase(srv.URL, "").Issues(context.Background(), "acme", "demo", "", 5)
+	if err != nil || !incomplete || len(issues) != 0 || hits.Load() != maxIssuePages {
+		t.Fatalf("capped: issues = %+v, incomplete %v, err %v, hits %d", issues, incomplete, err, hits.Load())
+	}
+}
+
+func TestRejectsPathTraversalRepoNames(t *testing.T) {
+	c := NewWithBase("http://127.0.0.1:0", "")
+	for _, name := range [][2]string{{"..", "user"}, {"acme", ".."}, {"acme", "a/b"}, {"a?b", "c"}} {
+		if _, err := c.Repo(context.Background(), name[0], name[1]); err == nil || !strings.Contains(err.Error(), "invalid github repository") {
+			t.Errorf("Repo(%q, %q) error = %v", name[0], name[1], err)
+		}
 	}
 }

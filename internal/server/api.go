@@ -13,6 +13,7 @@ import (
 
 	"github.com/kdsmith18542/rnd/internal/cite"
 	"github.com/kdsmith18542/rnd/internal/config"
+	"github.com/kdsmith18542/rnd/internal/github"
 	"github.com/kdsmith18542/rnd/internal/model"
 	"github.com/kdsmith18542/rnd/internal/research"
 	"github.com/kdsmith18542/rnd/internal/store"
@@ -267,22 +268,6 @@ func (a *App) handleUsage(w http.ResponseWriter, r *http.Request) {
 
 // ---- Projects ----
 
-func detectGitRemote(ctx context.Context, dir string) (isGit bool, remote string) {
-	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-		isGit = true
-	}
-	if out, err := runGit(ctx, dir, "rev-parse", "--is-inside-work-tree"); err == nil && strings.TrimSpace(out) == "true" {
-		isGit = true
-	}
-	if !isGit {
-		return false, ""
-	}
-	if out, err := runGit(ctx, dir, "remote", "get-url", "origin"); err == nil {
-		remote = strings.TrimSpace(out)
-	}
-	return isGit, remote
-}
-
 func (a *App) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	projects, err := a.Store.ListProjects()
 	if err != nil {
@@ -314,7 +299,7 @@ func (a *App) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if ok, remote := detectGitRemote(r.Context(), pr.Path); ok && remote != "" {
+	if remote := github.RemoteURL(pr.Path); remote != "" {
 		pr.RepoURL = remote
 		_ = a.Store.UpdateProject(pr)
 	}
@@ -350,7 +335,7 @@ func (a *App) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		pr.DefaultModel = dm
 	}
 	if body.RepoURL != nil {
-		pr.RepoURL = strings.TrimSpace(*body.RepoURL)
+		pr.RepoURL = github.StripCredentials(*body.RepoURL)
 	}
 	if err := a.Store.UpdateProject(pr); err != nil {
 		respondErr(w, err)

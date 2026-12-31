@@ -1248,8 +1248,6 @@ func (tb *Toolbox) fallbackSearch(tc *ToolContext, root, searchPath, pattern, gl
 	return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"count": len(lines)}}, nil
 }
 
-// ---- Document tools ----
-
 // ---- GitHub project context tools (read-only) ----
 
 func (tb *Toolbox) githubClient() *github.Client {
@@ -1335,7 +1333,7 @@ func (tb *Toolbox) projectIssuesTool() *Tool {
 			if err != nil {
 				return nil, err
 			}
-			issues, err := tb.githubClient().Issues(tc.Ctx, owner, repo, a.State, a.Limit)
+			issues, incomplete, err := tb.githubClient().Issues(tc.Ctx, owner, repo, a.State, a.Limit)
 			if err != nil {
 				return nil, err
 			}
@@ -1360,12 +1358,16 @@ func (tb *Toolbox) projectIssuesTool() *Tool {
 			if state == "" {
 				state = "open"
 			}
-			return &ToolResult{Output: jsonOut(map[string]any{
+			out := map[string]any{
 				"repository": owner + "/" + repo,
 				"state":      state,
 				"count":      len(items),
 				"issues":     items,
-			}), Metadata: map[string]any{"count": len(items)}}, nil
+			}
+			if incomplete {
+				out["note"] = "Only the most recently updated items were scanned; older issues may exist."
+			}
+			return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"count": len(items)}}, nil
 		},
 	}
 }
@@ -1434,6 +1436,8 @@ func (tb *Toolbox) projectPullRequestsTool() *Tool {
 		},
 	}
 }
+
+// ---- Document tools ----
 
 func (tb *Toolbox) writeDocumentTool() *Tool {
 	return &Tool{

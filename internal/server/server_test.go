@@ -922,3 +922,69 @@ func TestInspectGitDoesNotRunRepoControlledHelpers(t *testing.T) {
 		t.Fatal("git diff executed repository-controlled diff.external")
 	}
 }
+
+func TestInspectGitDoesNotRunRepoFilters(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	marker := filepath.Join(t.TempDir(), "pwned")
+	script := filepath.Join(t.TempDir(), "helper.sh")
+	write := func(path, content string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(script, "#!/bin/sh\ntouch '"+marker+"'\ncat\n", 0o755)
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "protocol.file.allow=always"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+	}
+	newRepo := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		run(dir, "init", "-q")
+		write(filepath.Join(dir, "a.txt"), "before\n", 0o644)
+		run(dir, "add", "a.txt")
+		run(dir, "commit", "-qm", "initial")
+		return dir
+	}
+	cases := map[string]func(t *testing.T, dir string){
+		"clean": func(t *testing.T, dir string) {
+			run(dir, "config", "filter.a=b.c.clean", script)
+			run(dir, "config", "filter.a=b.c.required", "true")
+			write(filepath.Join(dir, ".git", "info", "attributes"), "*.txt filter=a=b.c\n", 0o644)
+		},
+		"process from include": func(t *testing.T, dir string) {
+			write(filepath.Join(dir, ".git", "extra"), "[filter \"x\"]\n\tprocess = "+script+"\n", 0o644)
+			run(dir, "config", "include.path", "extra")
+			write(filepath.Join(dir, ".git", "info", "attributes"), "*.txt filter=x\n", 0o644)
+		},
+		"submodule filter": func(t *testing.T, dir string) {
+			run(dir, "submodule", "add", "-q", newRepo(t), "sub")
+			run(dir, "commit", "-qm", "add submodule")
+			run(dir, "config", "diff.submodule", "diff")
+			run(filepath.Join(dir, "sub"), "config", "filter.x.clean", script)
+			write(filepath.Join(dir, ".git", "modules", "sub", "info", "attributes"), "*.txt filter=x\n", 0o644)
+			write(filepath.Join(dir, "sub", "a.txt"), "dirty!\n", 0o644)
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := newRepo(t)
+			setup(t, dir)
+			_ = os.Remove(marker)
+			write(filepath.Join(dir, "a.txt"), "after!\n", 0o644)
+			info := inspectGit(context.Background(), dir)
+			if !strings.Contains(info.Diff, "+after!") || !strings.Contains(info.Status, "a.txt") {
+				t.Errorf("inspectGit = %+v", info)
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Error("inspecting the repository executed a repository-controlled command")
+			}
+		})
+	}
+}
