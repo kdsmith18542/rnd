@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
+### Fixed
+
+- Hardened read-only git inspection: the project directory is passed via the
+  git process working directory instead of a command argument, repository-
+  controlled helpers are disabled (`core.fsmonitor=false`, no pager, no
+  terminal prompts) and diffs use `--no-ext-diff --no-textconv`, so inspecting
+  an untrusted repository cannot execute git helpers.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added
