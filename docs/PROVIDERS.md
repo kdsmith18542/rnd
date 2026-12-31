@@ -1,0 +1,60 @@
+# Cloud providers
+
+`rnd` calls all three cloud providers directly over OpenAI-compatible APIs.
+Configure one or several; bring whichever keys or subscriptions you have.
+
+| Provider | Key | Endpoint | Notes |
+|---|---|---|---|
+| **OpenCode Go** | personal API key from the OpenCode Console | `https://opencode.ai/inference/go/v1` | Sends `x-opencode-session` per conversation; `/v1/usage` exposes 5-hour, weekly and monthly limit meters in Settings |
+| **OpenRouter** | `sk-or-v1-…` | `https://openrouter.ai/api/v1` | Model list is fetched live (tool-capable text models); `/credits` and `/key` populate usage meters |
+| **MiMo Token Plan** | `tp-…` | `https://token-plan-sgp.xiaomimimo.com/v1` (or `-ams`, `-cn`) | Set the cluster base URL shown on your Token Plan page; extra model IDs can be added in Settings |
+
+## Key storage
+
+Keys are stored in `~/.config/rnd/config.json` with mode `0600`, or supplied
+through environment variables (which override the file without being written to
+it). The HTTP API never returns raw keys — only `*_set` flags and masked hints.
+
+Useful CLI commands:
+
+```bash
+rnd config set opencode_api_key <key>
+rnd config set openrouter_api_key <key>
+rnd config set mimo_api_key <key>
+rnd config set mimo_base_url https://token-plan-sgp.xiaomimimo.com/v1
+rnd providers
+rnd models [--provider P]
+rnd usage
+```
+
+## Offline mock provider
+
+For demos and tests without network calls, enable the mock provider with
+`RND_ENABLE_MOCK=1` (or Settings → Defaults → "Enable the offline mock
+provider"). Models `mock/echo` and `mock/analyst` exercise the full
+tool/document pipeline.
+
+## Environment overrides
+
+| Variable | Purpose |
+|---|---|
+| `OPENCODE_API_KEY` | OpenCode Go API key |
+| `OPENROUTER_API_KEY` | OpenRouter API key |
+| `MIMO_API_KEY` | MiMo Token Plan API key |
+| `RND_MIMO_BASE_URL` | Override MiMo base URL |
+| `RND_OPENCODE_BASE_URL` | Override OpenCode Go base URL |
+| `RND_OPENROUTER_BASE_URL` | Override OpenRouter base URL |
+| `SEMANTIC_SCHOLAR_API_KEY` / `RND_S2_API_KEY` | Free Semantic Scholar API key |
+| `OPENALEX_API_KEY` / `RND_OPENALEX_API_KEY` | Free OpenAlex API key |
+| `RND_OPENALEX_EMAIL` | Email for Unpaywall fallback |
+| `RND_DEFAULT_MODEL` | Default model (`provider/model`) |
+| `RND_ENABLE_MOCK=1` | Enable offline mock provider |
+| `RND_CONFIG_DIR` | Config directory override |
+| `RND_DATA_DIR` | Data directory override |
+| `RND_DB` | SQLite database path override |
+| `RND_CONFIG` | Config file path override |
+| `RND_PROJECT` | Default project ID or path for CLI/MCP commands |
+
+`RND_PROJECT` picks the project for CLI commands when `-p/--project` is omitted
+and is the default project for `rnd mcp`; otherwise the configured
+`default_project_id` or the current directory is used.

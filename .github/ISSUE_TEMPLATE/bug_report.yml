@@ -1,0 +1,59 @@
+name: Bug report
+description: Report something that is not working as expected.
+title: "bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Do **not** include API keys, private research
+        data, or security vulnerabilities in this issue. Security issues go through
+        [private vulnerability reporting](https://github.com/kdsmith18542/rnd/security/advisories/new).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Commands, UI actions, or a minimal example that trigger the issue.
+      placeholder: |
+        1. Run `rnd ...`
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: rnd version
+      description: Output of `rnd version` or the release tag / commit SHA.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "e.g. Ubuntu 24.04, Linux 6.8 x86_64"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Relevant output, tracebacks or screenshots (redact secrets and personal data).
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: I removed API keys, secrets, and private research data from this report.
+          required: true

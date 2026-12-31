@@ -13,6 +13,7 @@ web/coverage/
 *.db
 *.db-shm
 *.db-wal
+*.before-restore-*
 rnd-docs/
 /private/
 .env

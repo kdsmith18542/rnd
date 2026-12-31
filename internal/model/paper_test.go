@@ -89,3 +89,40 @@ func TestMergeInto(t *testing.T) {
 		t.Fatal("expected no change")
 	}
 }
+
+func FuzzNormalizeRef(f *testing.F) {
+	for _, seed := range []string{
+		"", "2401.00001", "arXiv:2401.00001v2", "https://doi.org/10.1000/ABC",
+		"https://openalex.org/W123456", "s2:" + "0123456789abcdef0123456789abcdef01234567",
+		"https://example.com/paper?x=1", "10.1145/3292500.3330701",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		got := NormalizeRef(s)
+		if again := NormalizeRef(got); again != got {
+			t.Fatalf("NormalizeRef not idempotent: %q -> %q -> %q", s, got, again)
+		}
+		if again := NormalizeRef(" " + got + " "); again != got {
+			t.Fatalf("NormalizeRef not stable under surrounding spaces: %q -> %q", got, again)
+		}
+	})
+}
+
+func FuzzNormalizeIdentifiers(f *testing.F) {
+	for _, seed := range []string{
+		"", " https://doi.org/10.1000/ABC ", "arXiv:2305.06983v2",
+		"https://arxiv.org/pdf/2305.06983v1.pdf", "https://openalex.org/W4389519118",
+		"Some Title: With Punctuation & Ümlauts!",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		for _, norm := range []func(string) string{NormalizeDOI, NormalizeArxivID, NormalizeOpenAlexID, NormalizeTitle} {
+			got := norm(s)
+			if again := norm(got); again != got {
+				t.Fatalf("normalizer not idempotent: %q -> %q -> %q", s, got, again)
+			}
+		}
+	})
+}

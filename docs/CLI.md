@@ -1,0 +1,78 @@
+# CLI reference
+
+```bash
+rnd search "speculative decoding" --source arxiv,openalex --limit 10 [--json] [--fresh]
+rnd paper arxiv:2401.00001            # or DOI, OpenAlex W…, S2 hash, CorpusId, PMID, or a title query
+rnd citations <ref> --limit 20 [--offset N]
+rnd references <ref> --limit 20 [--offset N]
+rnd recommend <ref> --limit 10
+rnd pdf <ref> [-o out.pdf] [--text]
+rnd project add <path> [--name N] | rnd project list | rnd project remove <id-or-path>
+rnd library add <ref> -p <id|path> --status reading --tags "rag,memory" --note "why it matters"
+rnd library list [-p <project>] [--status S] [--json] [--brief]
+rnd library search <query...> [-p <project>] [--status S] [--tag T] [--limit 10] [--json] [--brief]
+rnd library note <paper_id> "finding to remember"
+rnd library remove <paper_id>
+rnd doc list [-p <project>] [--kind K] [--json]
+rnd doc search <query...> [-p <project>] [--kind K] [--limit 10] [--json]
+rnd doc show <document-id> [--version N] [--json]  # print Markdown to stdout (alias: read, cat)
+rnd doc history <document-id> [--json]            # earlier versions, kept on every revision
+rnd doc restore <document-id> <version>           # make one current again (undoable)
+rnd doc import brief.md --kind literature_review [--title T] [-p <project>]
+rnd doc update <document-id> brief.md             # replace the text, keep the old version
+rnd doc export <document-id> [-o out.md|-]        # default: <project>/rnd-docs/<filename>; - = stdout
+rnd providers | rnd models [--provider P] | rnd usage
+rnd config path | show | get <key> [--reveal] | set <key> <value> | clear-cache
+rnd run [-p <path>] -m provider/model "Ask the analyst…"   # synchronous analyst in the terminal
+rnd mcp [--project <id|path>]                              # MCP stdio server for agent harnesses
+rnd serve [--port 8765] [--no-auth]                        # local API + UI server (no browser)
+rnd gui [--port 8765] [--no-open]                          # same, opens the browser
+rnd doctor [--json]                                        # check config, database, providers and tools
+rnd backup [file]                                          # single-file SQLite snapshot
+rnd restore <file>                                         # restore a backup (keeps a safety copy)
+rnd version                                                # print the version
+```
+
+## Output modes
+
+`--json` output is machine-friendly JSON on stdout; warnings go to stderr.
+
+Add `--brief` to trim output for agent harnesses: `rnd search`, `rnd paper`,
+`rnd citations`, `rnd references`, `rnd recommend`, `rnd library list` and
+`rnd library search` drop abstracts (and long author lists) and return flat,
+compact records; `rnd library … --brief` also trims notes to 500 characters.
+
+`rnd doc list/search` accept `--kind` (`research_paper`, `design_doc`, `plan`,
+`literature_review`, `memo`, plus aliases like `review`). Blank, stopword-only or
+punctuation-only search queries are rejected with an explicit error. `rnd search`
+with no `--source` queries all three sources.
+
+## Maintenance
+
+### `rnd doctor`
+
+Checks the config file and its permissions, data directory writability, the
+SQLite database, configured cloud providers and external tools (`pdftotext`,
+`rg`, `git`, the browser opener). Warnings are advisory; errors exit non-zero.
+Use `--json` for automation.
+
+### `rnd backup` / `rnd restore`
+
+`rnd backup [file]` writes a consistent single-file SQLite snapshot of projects,
+library, notes, sessions, messages and documents using `VACUUM INTO`. The
+default file name is `rnd-backup-YYYYMMDD-HHMMSS.db`.
+
+`rnd restore <file>` validates the backup (SQLite header, `PRAGMA
+integrity_check` and expected tables), snapshots the current database to
+`<db>.before-restore-<timestamp>`, then atomically replaces the active database.
+Stop other `rnd` processes before restoring.
+
+## Shell completion
+
+Cobra provides completion scripts for bash, zsh, fish and PowerShell:
+
+```bash
+rnd completion bash
+rnd completion zsh
+rnd completion fish
+```

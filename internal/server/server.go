@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -72,6 +73,9 @@ func (a *App) middleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		if !a.hostAllowed(r.Host) {
 			writeErr(w, http.StatusForbidden, "forbidden: unrecognised Host header (use --allow-host to accept this name)")
 			return
@@ -206,7 +210,15 @@ func (a *App) serveIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	tokenJSON, _ := json.Marshal(token)
 	bootstrap := "window.__RND_TOKEN__=" + string(tokenJSON) + ";"
+	nonceBytes := make([]byte, 16)
+	_, _ = rand.Read(nonceBytes)
+	nonce := base64.StdEncoding.EncodeToString(nonceBytes)
 	html := strings.Replace(string(raw), "/*__RND_BOOTSTRAP__*/", bootstrap, 1)
+	html = strings.ReplaceAll(html, "__RND_NONCE__", nonce)
+	csp := "default-src 'self'; script-src 'self' 'nonce-" + nonce + "'; " +
+		"style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; " +
+		"connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	w.Header().Set("Content-Security-Policy", csp)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write([]byte(html))

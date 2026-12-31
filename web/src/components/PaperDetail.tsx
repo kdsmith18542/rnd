@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import type { Citation, FulltextResult, LibraryItem, Paper, RecommendResult, RelatedResult } from '../types';
-import { STATUSES, STATUS_LABEL, authorsLine, fmtNum, samePaper, timeAgo } from '../utils';
+import { STATUSES, STATUS_LABEL, authorsLine, fmtNum, timeAgo } from '../utils';
 
 interface Props {
   paper: Paper;

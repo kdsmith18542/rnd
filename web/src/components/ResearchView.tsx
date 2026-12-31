@@ -6,7 +6,6 @@ import {
   Compass,
   Library,
   Loader2,
-  RefreshCw,
   Search,
   X,
 } from 'lucide-react';

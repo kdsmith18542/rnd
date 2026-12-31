@@ -13,7 +13,7 @@ const stubIndex = `<!doctype html>
 <p>This binary was built without the embedded web UI. Build the frontend and rebuild with the <code>release</code> build tag:</p>
 <pre>make build</pre>
 <p>The JSON API under <code>/api/</code>, the CLI (<code>rnd search</code>, <code>rnd mcp</code>, …) and <code>rnd run</code> work normally in this build.</p>
-<script>/*__RND_BOOTSTRAP__*/</script></main></body></html>`
+<script nonce="__RND_NONCE__">/*__RND_BOOTSTRAP__*/</script></main></body></html>`
 
 func Index() ([]byte, bool) {
 	return []byte(stubIndex), true

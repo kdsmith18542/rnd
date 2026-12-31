@@ -1,0 +1,32 @@
+# Using rnd from coding agents (MCP + CLI)
+
+`rnd mcp` is a stdio MCP server (newline-delimited JSON-RPC 2.0) exposing:
+
+`search_papers`, `get_paper`, `get_citations`, `get_references`,
+`get_recommendations`, `get_fulltext`, `save_to_library`, `list_library`,
+`search_library`, `add_library_note`, `list_documents`, `search_documents`,
+`get_document`.
+
+Register it with your harness, for example in OpenCode:
+
+```bash
+opencode mcp add rnd --global -- rnd mcp
+```
+
+The default project for library and document tools is the directory the server
+is started in; pass `--project` to pin one, and include `"project"` in a tool
+call to override it.
+
+## Harnesses that shell out
+
+Any MCP client can launch `rnd mcp`. Harnesses that only shell out can use the
+CLI directly:
+
+- set `RND_PROJECT` (or pass `-p`) once per shell/session;
+- prefer `--json --brief` for lists/searches to keep tool output small;
+- use `rnd doc search` + `rnd doc show <id>` to recall prior deliverables;
+- use `rnd library search --json --brief` to search saved papers and notes
+  without loading the whole library.
+
+Make sure `rnd` is on the harness's `PATH` (for example `make install` installs
+to `~/.local/bin/rnd`).
