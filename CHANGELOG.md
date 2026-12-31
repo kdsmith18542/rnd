@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
+### Added
+
+- Read-only GitHub project context for the analyst: `project_repo`,
+  `project_issues` and `project_pull_requests` tools backed by a cached GitHub
+  REST client (`GITHUB_TOKEN`/`GH_TOKEN`, `gh auth token` fallback, or
+  unauthenticated public access). Repository resolution uses the project repo
+  URL or `git origin`; issue/PR text is treated as untrusted evidence in the
+  system prompt.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 BIN := bin/rnd
-VERSION ?= 0.2.0
+VERSION ?= 0.3.0
 GOOS ?= $(shell go env GOOS)
 LDFLAGS := -s -w -X github.com/kdsmith18542/rnd/internal/version.Version=$(VERSION)
 

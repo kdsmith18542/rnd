@@ -50,10 +50,12 @@ error envelopes), the analyst loop (documents, research and search tools,
 query-relevant system prompt selection, read-only confinement, compaction,
 interruption), configuration and permissions, the events hub, fuzz targets for
 identifier normalisation and Origin checks, BibTeX/RIS citation export,
-full-text library indexing and schema migration, page-aware excerpts, the CLI
-(`doc show`, stdout export, `--brief` JSON, kind/status filters, query
-validation, `RND_PROJECT` precedence, `doctor`, `backup`/`restore`, library
-export), the MCP protocol (including search tools), and the HTTP API (auth,
+full-text library indexing and schema migration, page-aware excerpts, the
+read-only GitHub project-context client and agent tools (fake GitHub API
+server), the CLI (`doc show`, stdout export, `--brief` JSON, kind/status
+filters, query validation, `RND_PROJECT` precedence, `doctor`,
+`backup`/`restore`, library export), the MCP protocol (including search tools),
+and the HTTP API (auth,
 security headers/CSP, masking, projects, library/document search and export,
 documents, sessions with the offline mock provider, SSE).
 

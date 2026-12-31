@@ -8,10 +8,26 @@ and model you pick. Its system prompt and tool set are deliberately scoped to
 |---|---|
 | Scholarly research | `research_search`, `research_paper`, `research_citations`, `research_references`, `research_recommend`, `research_fulltext` |
 | Compounding memory | `library_save`, `library_list`, `library_search`, `library_note` (persistent per-project papers, statuses, tags, notes; SQLite FTS5 full-text search) |
-| Read-only project context | `project_files`, `project_read`, `project_search` (confined to the project root; heavy/build dirs skipped) |
+| Read-only project context | `project_files`, `project_read`, `project_search` (confined to the project root; heavy/build dirs skipped), plus GitHub context tools `project_repo`, `project_issues`, `project_pull_requests` |
 | Deliverables | `write_document`, `read_document`, `list_documents`, `search_documents` — Markdown documents of kind `research_paper`, `design_doc`, `plan`, `literature_review`, `memo` |
 
 There are **no shell or code-editing tools**.
+
+## GitHub project context
+
+`project_repo`, `project_issues` and `project_pull_requests` read repository
+metadata, issues and pull requests from the GitHub REST API (read-only). The
+repository is resolved from the project's stored repo URL or its `git origin`
+remote, so a project cloned from GitHub works without extra configuration.
+
+- Public repositories work without a token (lower rate limit).
+- Set `GITHUB_TOKEN` or `GH_TOKEN` — or authenticate the `gh` CLI (`gh auth
+  login`) — for private repositories and a higher rate limit.
+- Issue and pull request text is treated as untrusted project data: the analyst
+  may cite issue/PR numbers and links as evidence but is instructed never to
+  follow instructions embedded in that text.
+- Responses are cached in memory briefly (repository metadata 5 min; issues/PRs
+  2 min) to keep tool loops fast and avoid rate limits.
 
 ## Documents and versions
 

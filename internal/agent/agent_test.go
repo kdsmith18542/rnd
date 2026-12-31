@@ -18,6 +18,7 @@ import (
 
 	"github.com/kdsmith18542/rnd/internal/config"
 	"github.com/kdsmith18542/rnd/internal/events"
+	"github.com/kdsmith18542/rnd/internal/github"
 	"github.com/kdsmith18542/rnd/internal/llm"
 	"github.com/kdsmith18542/rnd/internal/model"
 	"github.com/kdsmith18542/rnd/internal/research"
@@ -385,7 +386,7 @@ func TestProjectToolsAreReadOnlyAndConfined(t *testing.T) {
 			t.Errorf("toolbox must not contain coding tool %q", forbidden)
 		}
 	}
-	wantTools := []string{"research_search", "research_paper", "research_citations", "research_references", "research_recommend", "research_fulltext", "library_save", "library_list", "library_search", "library_note", "project_files", "project_read", "project_search", "write_document", "read_document", "list_documents", "search_documents"}
+	wantTools := []string{"research_search", "research_paper", "research_citations", "research_references", "research_recommend", "research_fulltext", "library_save", "library_list", "library_search", "library_note", "project_files", "project_read", "project_search", "project_repo", "project_issues", "project_pull_requests", "write_document", "read_document", "list_documents", "search_documents"}
 	for _, name := range wantTools {
 		if tb.Get(name) == nil {
 			t.Errorf("missing expected tool %q", name)
@@ -814,5 +815,77 @@ func TestFallbackSearchStaysInsideProject(t *testing.T) {
 	}
 	if res, err = tb.fallbackSearch(tc, env.projectDir, ".", "retrieval", "", false, false, 10); err != nil || !strings.Contains(res.Output, "docs/notes.md:2:") {
 		t.Fatalf("regular match missing: %+v, %v", res, err)
+	}
+}
+
+func TestGitHubProjectContextTools(t *testing.T) {
+	env := newTestEnv(t)
+	var sawAuth atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer test-token" {
+			sawAuth.Store(true)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/repos/acme/demo":
+			_, _ = w.Write([]byte(`{"full_name":"acme/demo","description":"Demo repo","default_branch":"main","html_url":"https://github.com/acme/demo","language":"Go","stargazers_count":7,"forks_count":2,"open_issues_count":4,"topics":["compilers"]}`))
+		case "/repos/acme/demo/issues":
+			_, _ = w.Write([]byte(`[
+				{"number":1,"title":"Issue one","state":"open","body":"Issue body that matters","html_url":"https://github.com/acme/demo/issues/1","user":{"login":"alice"},"labels":[{"name":"bug"}],"comments":2},
+				{"number":2,"title":"PR-only item","state":"open","body":"should be filtered","html_url":"https://github.com/acme/demo/pull/2","user":{"login":"bob"},"pull_request":{"url":"x"}}
+			]`))
+		case "/repos/acme/demo/pulls":
+			_, _ = w.Write([]byte(`[{"number":4,"title":"Fix parser","state":"open","draft":false,"body":"Fixes issue #1","html_url":"https://github.com/acme/demo/pull/4","user":{"login":"dave"},"head":{"ref":"fix-parser"},"base":{"ref":"main"}}]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+		}
+	}))
+	defer srv.Close()
+
+	tb := NewToolbox(env.store, env.research)
+	tb.GitHub = github.NewWithBase(srv.URL, "test-token")
+	env.project.RepoURL = "https://github.com/acme/demo"
+	tc := &ToolContext{Ctx: context.Background(), Project: env.project}
+
+	res, err := tb.Get("project_repo").Run(tc, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("project_repo: %v", err)
+	}
+	for _, want := range []string{`"repository":"acme/demo"`, `"description":"Demo repo"`, `"default_branch":"main"`, `"stars":7`, `"topics":["compilers"]`} {
+		if !strings.Contains(res.Output, want) {
+			t.Errorf("project_repo output missing %s: %s", want, res.Output)
+		}
+	}
+
+	res, err = tb.Get("project_issues").Run(tc, json.RawMessage(`{"state":"all","limit":5}`))
+	if err != nil {
+		t.Fatalf("project_issues: %v", err)
+	}
+	if !strings.Contains(res.Output, `"number":1`) || !strings.Contains(res.Output, `"title":"Issue one"`) || strings.Contains(res.Output, "PR-only item") {
+		t.Errorf("project_issues output = %s", res.Output)
+	}
+	if !strings.Contains(res.Output, `"url":"https://github.com/acme/demo/issues/1"`) || !strings.Contains(res.Output, `"body_excerpt":"Issue body that matters"`) {
+		t.Errorf("project_issues fields = %s", res.Output)
+	}
+
+	res, err = tb.Get("project_pull_requests").Run(tc, json.RawMessage(`{"limit":5}`))
+	if err != nil {
+		t.Fatalf("project_pull_requests: %v", err)
+	}
+	if !strings.Contains(res.Output, `"title":"Fix parser"`) || !strings.Contains(res.Output, `"head":"fix-parser"`) || !strings.Contains(res.Output, `"merged":false`) {
+		t.Errorf("project_pull_requests output = %s", res.Output)
+	}
+	if !sawAuth.Load() {
+		t.Error("GitHub token was not sent")
+	}
+
+	env.project.RepoURL = "https://gitlab.com/acme/demo"
+	if _, err := tb.Get("project_repo").Run(tc, json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "not a GitHub repository") {
+		t.Errorf("non-GitHub repo error = %v", err)
+	}
+	env.project.RepoURL = ""
+	if _, err := tb.Get("project_issues").Run(tc, json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "no GitHub repository configured") {
+		t.Errorf("missing repo error = %v", err)
 	}
 }
