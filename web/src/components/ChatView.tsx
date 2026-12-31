@@ -456,7 +456,8 @@ export default function ChatView({ project, models, modelsLoading, config, provi
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+    // The view stays mounted while its tab is hidden, where scrollHeight is 0.
+    if (el.scrollHeight > 0) el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [input]);
 
   async function newSession(): Promise<Session | null> {

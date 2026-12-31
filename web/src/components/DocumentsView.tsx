@@ -365,8 +365,8 @@ export default function DocumentsView({ project, version, onToast }: Props) {
                 <div className="doc-header-badges">
                   <span className={`kind-badge kind-${doc.kind}`}>{KIND_LABEL[doc.kind] || doc.kind}</span>
                   <span className="mono faint small">{doc.filename}</span>
-                  <span className="faint small">· {fmtBytes(doc.content.length)}</span>
-                  <span className="faint small">· updated {timeAgo(doc.updated_at)}</span>
+                  <span className="faint small">{fmtBytes(doc.content.length)}</span>
+                  <span className="faint small">Updated {timeAgo(doc.updated_at)}</span>
                 </div>
                 <h1 className="doc-title">{viewing ? viewing.title : doc.title}</h1>
               </div>

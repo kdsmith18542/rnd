@@ -18,7 +18,8 @@ There are **no shell or code-editing tools**.
 `project_repo`, `project_issues` and `project_pull_requests` read repository
 metadata, issues and pull requests from the GitHub REST API (read-only). The
 repository is resolved from the project's stored repo URL or, when that is empty
-or not on GitHub, its current `git origin` remote, so a project cloned from GitHub works without extra configuration.
+or not on GitHub, its current `git origin` remote, so a project cloned from
+GitHub works without extra configuration.
 
 - Public repositories work without a token (lower rate limit).
 - Set `GITHUB_TOKEN` or `GH_TOKEN` — or authenticate the `gh` CLI (`gh auth
@@ -36,16 +37,17 @@ export them. Every revision keeps the previous version, which you can read and
 restore from the Documents tab or with `rnd doc history`; deleting a document
 deletes its history.
 
-The project's README/AGENTS.md, library and documents are part of every session,
-so research compounds across sessions. SQLite FTS5 indexes library titles,
-abstracts, TLDRs, tags, notes and extracted full text plus document titles and
-content: the system
-prompt surfaces saved papers and documents **matching the latest user request**
-first (then recent additions) instead of always listing the newest 30/15, and
-`library_search` / `search_documents` (CLI, MCP and GUI too) retrieve older
-material by full text without pulling the whole library into context. Papers
-matching every query term rank first, followed by remaining any-term matches in
-bm25 relevance order.
+The project's `README`, `AGENTS.md`, library and documents are part of every
+session, so research compounds over time. SQLite FTS5 indexes:
+
+- library titles, abstracts, TLDRs, tags, notes and extracted full text;
+- document titles and content.
+
+The system prompt lists saved papers and documents that **match the latest user
+request** first, followed by recent additions. `library_search` and
+`search_documents` (also available in the CLI, MCP server and GUI) find older
+material without loading the whole library into context. Papers that match every
+query term rank first, followed by partial matches in bm25 relevance order.
 
 The system prompt asks the analyst to ground claims in papers, include a
 References section, and cite page numbers (`(Author et al., Year, p. N)`) when a
@@ -57,7 +59,7 @@ Conversations are compacted automatically as they approach the model's context
 window. Streaming text, reasoning, tool activity, usage and document updates
 arrive in the GUI over SSE.
 
-HTTPS details: streaming SSE is used for chat completions, with graceful retry
-without `stream_options` and a fallback for non-streaming JSON responses. An
-interrupted run leaves the prompt in history; the Stop button cancels the
-in-flight request.
+Chat completions use streaming SSE. If a provider rejects `stream_options`, the
+request is retried without it, and non-streaming JSON responses are also
+accepted. The Stop button cancels the in-flight request; an interrupted run
+leaves the prompt in history.

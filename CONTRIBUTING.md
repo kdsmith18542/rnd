@@ -1,14 +1,14 @@
 # Contributing to rnd
 
-Thanks for your interest in `rnd`! Bug reports, docs fixes, tests and focused
-feature PRs are all welcome. Please read this short guide first.
+Bug reports, documentation fixes, tests and focused feature pull requests are
+welcome. Please read this guide before you start.
 
 ## Ground rules
 
 - Be respectful — see [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 - Report security issues privately via [SECURITY.md](SECURITY.md), not public
   issues or PRs.
-- Use issues/discussions for bugs, ideas and questions (see [SUPPORT.md](SUPPORT.md)).
+- Use issues for bugs, ideas and questions (see [SUPPORT.md](SUPPORT.md)).
 - Keep changes focused; one logical change per PR is easiest to review.
 - By submitting a PR you agree that your contribution is licensed under the
   project's [Apache License 2.0](LICENSE).
@@ -25,7 +25,7 @@ Requirements:
 ```bash
 git clone https://github.com/kdsmith18542/rnd.git
 cd rnd
-make build        # builds the web UI and embeds it in bin/rnd (Linux, static)
+make build        # builds the web UI and embeds it in bin/rnd (static, host OS)
 make test         # go test ./...
 make vet          # go vet ./...
 ```
@@ -102,8 +102,11 @@ Commit messages: short imperative subject (`fix(search): ...`,
 
 ## Releases (maintainers)
 
-1. Update `CHANGELOG.md` and `internal/version/version.go` if needed.
-2. Tag `vX.Y.Z` and push the tag. The `Release` workflow builds web + Linux
-   amd64/arm64 binaries, checksums, SBOM and provenance attestations, then
-   creates the GitHub release.
-3. Verify the release assets and publish notes.
+1. In a pull request, move the `Unreleased` entries in `CHANGELOG.md` under the
+   new version and update the version in `internal/version/version.go`,
+   `Makefile`, `web/package.json`, `web/package-lock.json` and the README install
+   commands.
+2. After it is merged, tag that commit `vX.Y.Z` and push the tag. The `Release`
+   workflow builds the Linux and macOS binaries and publishes the release; see
+   [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#releases) for details.
+3. Verify the release assets and notes.

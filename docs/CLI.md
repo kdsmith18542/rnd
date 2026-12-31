@@ -11,9 +11,9 @@ rnd project add <path> [--name N] | rnd project list | rnd project remove <id-or
 rnd library add <ref> -p <id|path> --status reading --tags "rag,memory" --note "why it matters"
 rnd library list [-p <project>] [--status S] [--json] [--brief]
 rnd library search <query...> [-p <project>] [--status S] [--tag T] [--limit 10] [--json] [--brief]
-rnd library note <paper_id> "finding to remember"
-rnd library remove <paper_id>
-rnd library export [--format bibtex|ris] [--status S] [--tag T] [-o file|-]
+rnd library note <paper_id> "finding to remember" [-p <project>]
+rnd library remove <paper_id> [-p <project>]
+rnd library export [--format bibtex|ris] [--status S] [--tag T] [-o file|-] [-p <project>]
 rnd doc list [-p <project>] [--kind K] [--json]
 rnd doc search <query...> [-p <project>] [--kind K] [--limit 10] [--json]
 rnd doc show <document-id> [--version N] [--json]  # print Markdown to stdout (alias: read, cat)
@@ -24,7 +24,7 @@ rnd doc update <document-id> brief.md             # replace the text, keep the o
 rnd doc export <document-id> [-o out.md|-]        # default: <project>/rnd-docs/<filename>; - = stdout
 rnd providers | rnd models [--provider P] | rnd usage
 rnd config path | show | get <key> [--reveal] | set <key> <value> | clear-cache
-rnd run [-p <path>] -m provider/model "Ask the analyst…"   # synchronous analyst in the terminal
+rnd run [-p <id|path>] -m provider/model "Ask the analyst…"   # synchronous analyst in the terminal
 rnd mcp [--project <id|path>]                              # MCP stdio server for agent harnesses
 rnd serve [--port 8765] [--no-auth]                        # local API + UI server (no browser)
 rnd gui [--port 8765] [--no-open]                          # same, opens the browser
@@ -53,7 +53,7 @@ with no `--source` queries all three sources.
 `rnd library export` writes saved papers as BibTeX (default) or RIS:
 
 ```bash
-rnd library export -p project                      # BibTeX to stdout
+rnd library export -p <project>                    # BibTeX to stdout
 rnd library export --format ris -o refs.ris        # RIS to a file
 rnd library export --status used -o used.bib       # filter by reading status
 rnd library export --tag decoding -o decoding.bib  # filter by tag

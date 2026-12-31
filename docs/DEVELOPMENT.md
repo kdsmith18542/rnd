@@ -42,22 +42,22 @@ npm run build       # tsc --noEmit + vite build
 
 ## Test coverage
 
-Tests cover identifier normalisation, store/paper alias merging and library
-docs, SQLite FTS5 library/document search (incremental reindex, backfill,
-project isolation), research merging/caching/fallbacks with fake source
-servers, the OpenAI-compatible streaming client (tool calls, reasoning, retries,
-error envelopes), the analyst loop (documents, research and search tools,
-query-relevant system prompt selection, read-only confinement, compaction,
-interruption), configuration and permissions, the events hub, fuzz targets for
-identifier normalisation and Origin checks, BibTeX/RIS citation export,
-full-text library indexing and schema migration, page-aware excerpts, the
-read-only GitHub project-context client and agent tools (fake GitHub API
-server), the CLI (`doc show`, stdout export, `--brief` JSON, kind/status
-filters, query validation, `RND_PROJECT` precedence, `doctor`,
-`backup`/`restore`, library export), the MCP protocol (including search tools),
-and the HTTP API (auth,
-security headers/CSP, masking, projects, library/document search and export,
-documents, sessions with the offline mock provider, SSE).
+Tests run without network access, using fake servers where needed. They cover:
+
+- **Research:** identifier normalization (with fuzz targets), merging, caching,
+  source fallbacks and page-aware excerpts.
+- **Storage:** paper aliases, schema migration, full-text indexing and search,
+  and project isolation.
+- **Analyst:** tools, prompt selection, read-only confinement, compaction,
+  interruption and GitHub project context.
+- **Providers:** the streaming client, including tool calls, reasoning, retries
+  and error responses.
+- **CLI and MCP:** output modes, filters, query validation, `RND_PROJECT`
+  precedence, `doctor`, `backup`/`restore`, exports and the MCP protocol.
+- **HTTP API:** authentication, `Origin` checks (with a fuzz target), security
+  headers, key masking, git inspection, sessions and SSE.
+- **Other:** configuration and file permissions, the events hub, and BibTeX/RIS
+  export.
 
 ## Research data and repository hygiene
 

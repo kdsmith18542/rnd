@@ -7,11 +7,14 @@
 `search_library`, `add_library_note`, `list_documents`, `search_documents`,
 `get_document`.
 
-Register it with your harness, for example in OpenCode:
+Register it with your harness. For example:
 
 ```bash
-opencode mcp add rnd --global -- rnd mcp
+opencode mcp add rnd --global -- rnd mcp          # OpenCode
+claude mcp add --scope user rnd -- rnd mcp        # Claude Code
 ```
+
+After upgrading `rnd`, restart the harness so it launches the new version.
 
 The default project for library and document tools is the directory the server
 is started in; pass `--project` to pin one, and include `"project"` in a tool
