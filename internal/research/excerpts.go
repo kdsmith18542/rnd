@@ -15,10 +15,22 @@ func TruncateText(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
-// FindExcerpts returns up to max paragraphs from text that best match the
-// query terms, in document order. It is a lightweight keyword search used to
-// pull relevant passages out of extracted paper text.
-func FindExcerpts(text, query string, max int) []string {
+// PageExcerpt is a matching passage from extracted PDF text with its 1-based
+// PDF page number (pdftotext separates pages with form feeds).
+type PageExcerpt struct {
+	Page int    `json:"page"`
+	Text string `json:"text"`
+}
+
+// PageCount returns the number of pages implied by pdftotext page breaks.
+func PageCount(text string) int {
+	if text == "" {
+		return 0
+	}
+	return strings.Count(text, "\f") + 1
+}
+
+func excerptTerms(query string) []string {
 	var terms []string
 	for _, w := range strings.FieldsFunc(strings.ToLower(query), func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-')
@@ -27,17 +39,41 @@ func FindExcerpts(text, query string, max int) []string {
 			terms = append(terms, w)
 		}
 	}
+	return terms
+}
+
+type pageParagraph struct {
+	text string
+	page int
+}
+
+func paragraphsWithPages(text string) []pageParagraph {
+	var out []pageParagraph
+	for i, pageText := range strings.Split(text, "\f") {
+		for _, p := range SplitParagraphs(pageText) {
+			out = append(out, pageParagraph{text: p, page: i + 1})
+		}
+	}
+	return out
+}
+
+// FindPageExcerpts returns up to max passages from text that best match the
+// query terms, in document order, with 1-based page numbers. It is a
+// lightweight keyword search used to pull relevant passages out of extracted
+// paper text.
+func FindPageExcerpts(text, query string, max int) []PageExcerpt {
+	terms := excerptTerms(query)
 	if len(terms) == 0 {
 		return nil
 	}
-	paras := SplitParagraphs(text)
+	paras := paragraphsWithPages(text)
 	type scored struct {
 		idx   int
 		score int
 	}
 	var hits []scored
 	for i, p := range paras {
-		low := strings.ToLower(p)
+		low := strings.ToLower(p.text)
 		score := 0
 		for _, t := range terms {
 			if strings.Contains(low, t) {
@@ -58,13 +94,29 @@ func FindExcerpts(text, query string, max int) []string {
 		hits = hits[:max]
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].idx < hits[j].idx })
-	out := make([]string, 0, len(hits))
+	out := make([]PageExcerpt, 0, len(hits))
 	for _, h := range hits {
-		p := strings.Join(strings.Fields(paras[h.idx]), " ")
-		if len(p) < 60 && h.idx+1 < len(paras) {
-			p = p + " " + strings.Join(strings.Fields(paras[h.idx+1]), " ")
+		para := paras[h.idx]
+		p := strings.Join(strings.Fields(para.text), " ")
+		if len(p) < 60 && h.idx+1 < len(paras) && paras[h.idx+1].page == para.page {
+			p = p + " " + strings.Join(strings.Fields(paras[h.idx+1].text), " ")
 		}
-		out = append(out, TruncateText(p, 1600))
+		out = append(out, PageExcerpt{Page: para.page, Text: TruncateText(p, 1600)})
+	}
+	return out
+}
+
+// FindExcerpts returns up to max paragraphs from text that best match the
+// query terms, in document order. It is a lightweight keyword search used to
+// pull relevant passages out of extracted paper text.
+func FindExcerpts(text, query string, max int) []string {
+	pageExcerpts := FindPageExcerpts(text, query, max)
+	if len(pageExcerpts) == 0 {
+		return nil
+	}
+	out := make([]string, len(pageExcerpts))
+	for i, e := range pageExcerpts {
+		out[i] = e.Text
 	}
 	return out
 }

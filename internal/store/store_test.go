@@ -1,8 +1,10 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -684,5 +686,94 @@ func TestDocumentHistory(t *testing.T) {
 	}
 	if n := count(); n != 0 {
 		t.Fatalf("versions after project delete = %d", n)
+	}
+}
+
+func TestFullTextSearchIndex(t *testing.T) {
+	st := newTestStore(t)
+	pr, err := st.CreateProject(t.TempDir(), "Full Text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &model.Paper{Title: "Draft Models", Abstract: "An abstract about trees.", ArxivID: "2401.00001"}
+	id, err := st.SavePaper(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddToLibrary(pr.ID, id, "reading", "decoding"); err != nil {
+		t.Fatal(err)
+	}
+	text := "Introduction about compilers.\n\f\nPage two discusses speculative acceptance rates and draft model throughput in detail."
+	if err := st.SaveFullText(id, text); err != nil {
+		t.Fatalf("SaveFullText: %v", err)
+	}
+	items, err := st.SearchLibrary(pr.ID, "acceptance throughput", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Paper.ID != id {
+		t.Fatalf("full-text search items = %+v", items)
+	}
+	if !strings.Contains(items[0].Snippet, "acceptance") {
+		t.Errorf("expected full-text snippet, got %q", items[0].Snippet)
+	}
+	// Metadata search still works (and doesn't invent a full-text snippet for a title-only hit).
+	items, err = st.SearchLibrary(pr.ID, "trees", 5)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("abstract search = %v, %v", items, err)
+	}
+	// Updating the extracted text replaces the old index entry.
+	if err := st.SaveFullText(id, "Completely new fulltext about quantization and kernels."); err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := st.SearchLibrary(pr.ID, "throughput", 5); len(items) != 0 {
+		t.Errorf("old fulltext term still matches: %+v", items)
+	}
+	items, err = st.SearchLibrary(pr.ID, "quantization", 5)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("new fulltext search = %v, %v", items, err)
+	}
+	// Removing the paper from the library removes it from full-text search too.
+	if err := st.RemoveFromLibrary(pr.ID, id); err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := st.SearchLibrary(pr.ID, "quantization", 5); len(items) != 0 {
+		t.Errorf("removed paper still matches: %+v", items)
+	}
+}
+
+func TestMigrateOldLibraryFTS(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE VIRTUAL TABLE library_fts USING fts5(paper_id UNINDEXED, project_id UNINDEXED, title, abstract, tldr, notes, tags, tokenize='unicode61 remove_diacritics 2')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open old db: %v", err)
+	}
+	defer st.Close()
+	rows, err := st.db.Query(`PRAGMA table_info(library_fts)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var cols []string
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			t.Fatal(err)
+		}
+		cols = append(cols, name)
+	}
+	if !strings.Contains(strings.Join(cols, ","), "fulltext") {
+		t.Fatalf("library_fts not migrated: columns = %v", cols)
 	}
 }

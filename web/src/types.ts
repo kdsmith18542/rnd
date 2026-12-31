@@ -50,6 +50,7 @@ export interface LibraryItem {
   tags?: string[];
   added_at: string;
   notes?: Note[];
+  snippet?: string;
 }
 
 export interface SearchResult {
@@ -80,6 +81,7 @@ export interface FulltextResult {
   pdf_path?: string;
   text: string;
   chars: number;
+  pages?: number;
   truncated: boolean;
 }
 

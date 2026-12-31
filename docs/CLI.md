@@ -13,6 +13,7 @@ rnd library list [-p <project>] [--status S] [--json] [--brief]
 rnd library search <query...> [-p <project>] [--status S] [--tag T] [--limit 10] [--json] [--brief]
 rnd library note <paper_id> "finding to remember"
 rnd library remove <paper_id>
+rnd library export [--format bibtex|ris] [--status S] [--tag T] [-o file|-]
 rnd doc list [-p <project>] [--kind K] [--json]
 rnd doc search <query...> [-p <project>] [--kind K] [--limit 10] [--json]
 rnd doc show <document-id> [--version N] [--json]  # print Markdown to stdout (alias: read, cat)
@@ -46,6 +47,23 @@ compact records; `rnd library … --brief` also trims notes to 500 characters.
 `literature_review`, `memo`, plus aliases like `review`). Blank, stopword-only or
 punctuation-only search queries are rejected with an explicit error. `rnd search`
 with no `--source` queries all three sources.
+
+## Bibliographic export
+
+`rnd library export` writes saved papers as BibTeX (default) or RIS:
+
+```bash
+rnd library export -p project                      # BibTeX to stdout
+rnd library export --format ris -o refs.ris        # RIS to a file
+rnd library export --status used -o used.bib       # filter by reading status
+rnd library export --tag decoding -o decoding.bib  # filter by tag
+```
+
+Citation keys are generated deterministically from first author, year and
+title word (for example `leviathan2023fast`), with `a`, `b`, … suffixes for
+collisions. The HTTP API exposes the same data at
+`GET /api/projects/{id}/library/export?format=bibtex|ris&status=&tag=&download=1`,
+and the GUI library tab has a **BibTeX** download button.
 
 ## Maintenance
 

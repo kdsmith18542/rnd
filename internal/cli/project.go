@@ -3,13 +3,16 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/kdsmith18542/rnd/internal/cite"
 	"github.com/kdsmith18542/rnd/internal/model"
 )
 
@@ -383,6 +386,80 @@ func newLibraryCmd() *cobra.Command {
 	searchCmd.Flags().BoolVar(&searchBrief, "brief", false, "With --json, output compact items (no abstracts, notes trimmed to 500 chars)")
 	cmd.AddCommand(searchCmd)
 
+	// export
+	var exportProject, exportFormat, exportStatus, exportTag, exportOutput string
+	exportCmd := &cobra.Command{
+		Use:   "export",
+		Short: "Export the project library as BibTeX or RIS",
+		Long:  "Export saved library papers as a BibTeX (.bib) or RIS (.ris) bibliography.\nUse --status or --tag to export a subset, and -o - (default) to write to stdout.",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			format := strings.ToLower(strings.TrimSpace(exportFormat))
+			switch format {
+			case "bib", "biblatex":
+				format = "bibtex"
+			case "bibtex", "ris":
+			default:
+				return fmt.Errorf("invalid format %q (valid: bibtex, ris)", exportFormat)
+			}
+			status := strings.ToLower(strings.TrimSpace(exportStatus))
+			if !validStatusValue(status) {
+				return fmt.Errorf("invalid status %q (valid: inbox, reading, used, cited, discarded)", exportStatus)
+			}
+			tag := strings.ToLower(strings.TrimSpace(exportTag))
+			return withRuntime(func(rt *Runtime) error {
+				pr, err := resolveProject(rt, exportProject)
+				if err != nil {
+					return err
+				}
+				items, err := rt.Store.ListLibrary(pr.ID)
+				if err != nil {
+					return err
+				}
+				papers := make([]*model.Paper, 0, len(items))
+				for _, it := range items {
+					if status != "" && it.Status != status {
+						continue
+					}
+					if tag != "" && !hasTag(it.Tags, tag) {
+						continue
+					}
+					papers = append(papers, it.Paper)
+				}
+				out := ""
+				ext := "bib"
+				if format == "ris" {
+					out = cite.ExportRIS(papers)
+					ext = "ris"
+				} else {
+					out = cite.ExportBibTeX(papers)
+				}
+				dest := strings.TrimSpace(exportOutput)
+				if dest == "" || dest == "-" {
+					_, err := fmt.Fprint(cmd.OutOrStdout(), out)
+					return err
+				}
+				if st, statErr := os.Stat(dest); statErr == nil && st.IsDir() {
+					dest = filepath.Join(dest, "rnd-library."+ext)
+				}
+				if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+					return err
+				}
+				if err := os.WriteFile(dest, []byte(out), 0o644); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Exported %d references as %s to %s\n", len(papers), strings.ToUpper(format), dest)
+				return nil
+			})
+		},
+	}
+	exportCmd.Flags().StringVarP(&exportProject, "project", "p", "", "Project ID or path (default: RND_PROJECT, configured default, or current directory)")
+	exportCmd.Flags().StringVar(&exportFormat, "format", "bibtex", "Output format: bibtex or ris")
+	exportCmd.Flags().StringVar(&exportStatus, "status", "", "Only export papers with this status (inbox, reading, used, cited, discarded)")
+	exportCmd.Flags().StringVar(&exportTag, "tag", "", "Only export papers with this tag")
+	exportCmd.Flags().StringVarP(&exportOutput, "output", "o", "-", "Output file (or existing directory) — default: stdout")
+	cmd.AddCommand(exportCmd)
+
 	return cmd
 }
 
@@ -404,6 +481,9 @@ func printLibraryItem(cmd *cobra.Command, it *model.LibraryItem) {
 	fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s — %s%s\n", it.Status, p.ID, p.Title, year)
 	if len(it.Tags) > 0 {
 		fmt.Fprintf(cmd.OutOrStdout(), "    tags: %s\n", strings.Join(it.Tags, ", "))
+	}
+	if it.Snippet != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "    excerpt: %s\n", it.Snippet)
 	}
 	for _, n := range it.Notes {
 		fmt.Fprintf(cmd.OutOrStdout(), "    note: %s\n", n.Body)

@@ -332,7 +332,8 @@ func newPDFCmd() *cobra.Command {
 					if asJSON {
 						return printJSON(cmd.OutOrStdout(), map[string]any{
 							"paper_id": ft.PaperID, "title": ft.Title, "pdf_url": ft.PDFURL,
-							"pdf_path": ft.PDFPath, "text_path": ft.TextPath, "text": ft.Text, "chars": ft.Chars,
+							"pdf_path": ft.PDFPath, "text_path": ft.TextPath, "text": ft.Text,
+							"chars": ft.Chars, "pages": ft.Pages,
 						})
 					}
 					fmt.Fprintln(cmd.ErrOrStderr(), "PDF:", ft.PDFPath)

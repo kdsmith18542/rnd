@@ -1,11 +1,12 @@
 SHELL := /bin/bash
 BIN := bin/rnd
-VERSION ?= 0.1.0
+VERSION ?= 0.2.0
+GOOS ?= $(shell go env GOOS)
 LDFLAGS := -s -w -X github.com/kdsmith18542/rnd/internal/version.Version=$(VERSION)
 
 .PHONY: build build-ui build-go build-dev test vet fmt clean install
 
-## build: production Linux binary with the web UI embedded (bin/rnd)
+## build: production binary for the host OS with the web UI embedded (bin/rnd)
 build: build-ui build-go
 
 ## build-ui: install frontend deps and build the bundle into internal/webui/dist
@@ -13,13 +14,13 @@ build-ui:
 	cd web && npm ci --no-audit --no-fund
 	cd web && npm run build
 
-## build-go: static Linux binary with the embedded UI (requires build-ui first)
+## build-go: static host-OS binary with the embedded UI (requires build-ui first)
 build-go:
-	CGO_ENABLED=0 GOOS=linux go build -tags release -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/rnd
+	CGO_ENABLED=0 GOOS=$(GOOS) go build -tags release -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/rnd
 
 ## build-dev: smaller build for CLI/API work; serves a placeholder page instead of the UI
 build-dev:
-	CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/rnd
+	CGO_ENABLED=0 GOOS=$(GOOS) go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/rnd
 
 test:
 	go test ./...

@@ -26,6 +26,7 @@ type FullTextResult struct {
 	TextPath string `json:"text_path,omitempty"`
 	Text     string `json:"text,omitempty"`
 	Chars    int    `json:"chars"`
+	Pages    int    `json:"pages,omitempty"`
 }
 
 func safeFileStem(id string) string {
@@ -244,7 +245,9 @@ func (s *Service) FullText(ctx context.Context, ref string, fresh bool) (*FullTe
 	if !fresh {
 		if raw, err := os.ReadFile(txtPath); err == nil && len(raw) > 0 {
 			text := cleanPDFText(string(raw)) // files cached by older versions are not clean
-			return &FullTextResult{PaperID: p.ID, Title: p.Title, PDFURL: p.PDFURL, PDFPath: pdfPath, TextPath: txtPath, Text: text, Chars: utf8.RuneCountInString(text)}, nil
+			// Best-effort: keep the full-text search index up to date for cached files too.
+			_ = s.store.SaveFullText(p.ID, text)
+			return &FullTextResult{PaperID: p.ID, Title: p.Title, PDFURL: p.PDFURL, PDFPath: pdfPath, TextPath: txtPath, Text: text, Chars: utf8.RuneCountInString(text), Pages: PageCount(text)}, nil
 		}
 	}
 
@@ -264,8 +267,9 @@ func (s *Service) FullText(ctx context.Context, ref string, fresh bool) (*FullTe
 	if err != nil {
 		return nil, err
 	}
-	text := string(raw)
-	return &FullTextResult{PaperID: p.ID, Title: p.Title, PDFURL: pdfURL, PDFPath: pdfPath, TextPath: txtPath, Text: text, Chars: utf8.RuneCountInString(text)}, nil
+	text := cleanPDFText(string(raw))
+	_ = s.store.SaveFullText(p.ID, text)
+	return &FullTextResult{PaperID: p.ID, Title: p.Title, PDFURL: pdfURL, PDFPath: pdfPath, TextPath: txtPath, Text: text, Chars: utf8.RuneCountInString(text), Pages: PageCount(text)}, nil
 }
 
 // DownloadPDF downloads the open-access PDF and returns its local path.

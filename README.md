@@ -22,8 +22,9 @@ projects. It combines three things that normally live in separate tools:
    literature reviews and research papers. It **never edits code or runs shell
    commands**.
 
-> **Platform:** Linux only for now (v0.1). Built with Go 1.26 (single static
-> binary) and a React/TypeScript UI embedded in the binary.
+> **Platform:** Prebuilt binaries are provided for Linux and macOS (`amd64` /
+> `arm64`); the UI is a React/TypeScript bundle embedded in a single Go 1.26
+> binary.
 
 ## Screenshots
 
@@ -35,12 +36,12 @@ projects. It combines three things that normally live in separate tools:
 
 ### Install a prebuilt release
 
-Download the latest Linux binary (`amd64` or `arm64`) from
+Download the latest Linux or macOS binary (`amd64` or `arm64`) from
 [GitHub Releases](https://github.com/kdsmith18542/rnd/releases), then run it:
 
 ```bash
-tar -xzf rnd_0.1.0_linux_amd64.tar.gz
-cd rnd_0.1.0_linux_amd64
+tar -xzf rnd_0.2.0_linux_amd64.tar.gz   # choose your OS/arch
+cd rnd_0.2.0_linux_amd64
 ./rnd gui
 ```
 
@@ -53,7 +54,7 @@ metadata. `rnd doctor` checks your setup.
 Requirements: Go 1.26+, Node.js 22+ with npm.
 
 ```bash
-make build            # builds web/ and embeds it into bin/rnd (static Linux binary)
+make build            # builds web/ and embeds it into bin/rnd (static host-OS binary)
 ./bin/rnd gui         # starts the local server and opens the workbench in your browser
 ```
 
@@ -123,16 +124,18 @@ Please report security issues privately — see [SECURITY.md](SECURITY.md).
 
 ## Limitations & roadmap
 
-- Linux only; the UI is designed for desktop browser widths (it adapts down to
-  narrow windows).
+- Linux and macOS are supported; Windows builds are not officially supported
+  yet. The UI is designed for desktop browser widths (it adapts down to narrow
+  windows).
 - Semantic Scholar citations/recommendations need a free API key for reliable
   use (OpenAlex fallbacks are used otherwise).
 - MiMo Token Plan usage is shown in MiMo's console, not fetched by rnd.
 - No GitHub integration yet. Planned next: import repo metadata and issues as
   read-only project context, and link documents to issues/PRs.
-- Possible later work: BibTeX/RIS export, page-level citations, full-text library
-  search, Zotero import, PDF annotation, additional sources (PubMed/Europe PMC,
-  Crossref, DBLP, Hugging Face), multi-user/remote mode.
+- Possible later work: bibliography insertion into documents, Zotero import,
+  PDF annotation, in-GUI document editing, citation verification, additional
+  sources (PubMed/Europe PMC, Crossref, DBLP, Hugging Face), multi-user/remote
+  mode.
 
 ## Related projects
 

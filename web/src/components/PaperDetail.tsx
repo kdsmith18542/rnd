@@ -333,6 +333,7 @@ export default function PaperDetail({ paper, item, projectId, onLibraryChanged, 
             <>
               <div className="hint-row">
                 <FileText size={13} /> {fmtNum(fulltext.chars)} characters extracted from the open-access PDF
+                {fulltext.pages ? ` · ${fulltext.pages} page${fulltext.pages === 1 ? '' : 's'}` : ''}
                 {fulltext.truncated ? ' (preview truncated)' : ''}
                 {fulltext.pdf_url ? (
                   <a href={fulltext.pdf_url} target="_blank" rel="noreferrer" className="inline-link">source PDF <ExternalLink size={11} /></a>

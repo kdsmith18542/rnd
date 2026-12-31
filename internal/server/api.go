@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kdsmith18542/rnd/internal/cite"
 	"github.com/kdsmith18542/rnd/internal/config"
 	"github.com/kdsmith18542/rnd/internal/model"
 	"github.com/kdsmith18542/rnd/internal/research"
@@ -40,6 +41,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/research/fulltext", a.handleFulltext)
 
 	mux.HandleFunc("GET /api/projects/{id}/library", a.handleListLibrary)
+	mux.HandleFunc("GET /api/projects/{id}/library/export", a.handleExportLibrary)
 	mux.HandleFunc("POST /api/projects/{id}/library", a.handleAddLibrary)
 	mux.HandleFunc("PATCH /api/projects/{id}/library", a.handleUpdateLibrary)
 	mux.HandleFunc("DELETE /api/projects/{id}/library", a.handleRemoveLibrary)
@@ -505,6 +507,7 @@ func (a *App) handleFulltext(w http.ResponseWriter, r *http.Request) {
 		"pdf_path":  ft.PDFPath,
 		"text":      text,
 		"chars":     ft.Chars,
+		"pages":     ft.Pages,
 		"truncated": ft.Chars > max,
 	})
 }
@@ -550,6 +553,67 @@ func (a *App) handleListLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (a *App) handleExportLibrary(w http.ResponseWriter, r *http.Request) {
+	pr, ok := a.projectFromPath(w, r)
+	if !ok {
+		return
+	}
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	switch format {
+	case "", "bib", "biblatex", "bibtex":
+		format = "bibtex"
+	case "ris":
+	default:
+		writeErr(w, http.StatusBadRequest, "format must be bibtex or ris")
+		return
+	}
+	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+	if !validStatus(status) {
+		writeErr(w, http.StatusBadRequest, "invalid status")
+		return
+	}
+	tag := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("tag")))
+	items, err := a.Store.ListLibrary(pr.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	papers := make([]*model.Paper, 0, len(items))
+	for _, it := range items {
+		if status != "" && it.Status != status {
+			continue
+		}
+		if tag != "" {
+			found := false
+			for _, t := range it.Tags {
+				if strings.EqualFold(t, tag) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				continue
+			}
+		}
+		papers = append(papers, it.Paper)
+	}
+	var out, ctype, ext string
+	if format == "ris" {
+		out = cite.ExportRIS(papers)
+		ctype = "application/x-research-info-systems; charset=utf-8"
+		ext = "ris"
+	} else {
+		out = cite.ExportBibTeX(papers)
+		ctype = "application/x-bibtex; charset=utf-8"
+		ext = "bib"
+	}
+	w.Header().Set("Content-Type", ctype)
+	if r.URL.Query().Get("download") == "1" {
+		w.Header().Set("Content-Disposition", `attachment; filename="rnd-library.`+ext+`"`)
+	}
+	_, _ = w.Write([]byte(out))
 }
 
 func (a *App) handleAddLibrary(w http.ResponseWriter, r *http.Request) {

@@ -39,5 +39,11 @@ link first, then arXiv, OpenAlex and, when an email is set, Unpaywall if that
 link does not yield a PDF), stores it under `~/.local/share/rnd/`, extracts text
 with `pdftotext` and can return the passages that best match a query.
 
+Extracted text is saved in SQLite and indexed into the library FTS5 search, so
+`rnd library search` / the GUI library search can
+match passages in full text (not just titles, abstracts, notes and tags) and
+show a matching excerpt. `research_fulltext` query results include 1-based PDF
+page numbers, which lets the analyst cite `(Author et al., Year, p. N)`.
+
 `rnd doctor` reports whether `pdftotext` is installed; install `poppler-utils`
 if it is missing.
