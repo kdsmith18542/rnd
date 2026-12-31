@@ -299,11 +299,21 @@ filters, query validation, `RND_PROJECT` precedence), the MCP protocol
 library/document search, documents, sessions with the offline mock provider,
 SSE).
 
+### Research data and repository hygiene
+
+`rnd` keeps runtime state outside the repository (`~/.config/rnd` for
+configuration, `~/.local/share/rnd` for SQLite and cached full text) and only
+writes into a project when you explicitly export a document
+(`<project>/rnd-docs/`). This repository ignores `rnd-docs/`, the local-only
+`private/` directory, SQLite databases, and `.env*` files. Keep API keys in
+environment variables or `~/.config/rnd/config.json` (mode `0600`); never commit
+them or generated research data.
+
 ---
 
-## FOSS alternatives (verified before building)
+## Related projects
 
-Most of the individual pieces already exist as open source:
+Most individual components already exist as open source projects:
 
 - **Research CLI/MCP for agents:** [openags/paper-search-mcp](https://github.com/openags/paper-search-mcp)
   (MCP + CLI + skill, 20+ sources), [MCPServings/paper-mcp](https://github.com/MCPServings/paper-mcp)
@@ -334,4 +344,9 @@ no code-editing capability.
 - Possible later work: BibTeX export, Zotero import, PDF annotation, additional
   sources (PubMed/Europe PMC, Crossref, Hugging Face), multi-user/remote mode.
 
-No license has been chosen yet; add one before distributing.
+---
+
+## License
+
+Released under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE)
+for copyright information.

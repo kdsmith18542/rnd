@@ -13,7 +13,8 @@ web/coverage/
 *.db
 *.db-shm
 *.db-wal
-/rnd-docs/
+rnd-docs/
+/private/
 .env
 .env.*
 /openalexk.txt
