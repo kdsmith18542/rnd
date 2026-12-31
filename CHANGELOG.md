@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- CI workflow (Go format/vet/race tests/build, web lint/tests/build,
+  govulncheck), CodeQL, dependency review and Dependabot configuration.
+- Release workflow for `v*` tags: Linux amd64/arm64 binaries with embedded web
+  UI, SHA-256 checksums, SBOM, build provenance attestation and GitHub release.
+- `rnd doctor` for checking configuration, database, providers and external
+  tools.
+- `rnd backup` and `rnd restore` for consistent SQLite database snapshots with
+  integrity/schema validation and a safety copy of the previous database.
+- Strict security headers and a nonce-based Content-Security-Policy for the
+  embedded web UI.
+- Tests for `internal/config`, `internal/events`, web utilities, and fuzz tests
+  for identifier/ref normalization and Origin checks.
+- Community files: `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SUPPORT.md`,
+  `SECURITY.md`, `CHANGELOG.md`, issue/PR templates, CODEOWNERS and
+  `THIRD_PARTY_NOTICES.md`.
+
+### Changed
+
+- Module path is now `github.com/kdsmith18542/rnd`.
+- Web CI uses Node.js 22, `oxlint` and Vitest.
+
+## [0.1.0] - 2026-12-30
+
+Initial public release.
+
+### Added
+
+- Free scholarly research layer over Semantic Scholar, OpenAlex and arXiv with
+  normalized records, merging/ranking, caching, persisted rate limits, retries
+  and OpenAlex/Unpaywall fallbacks.
+- CLI with research commands, project/library/document management, providers,
+  models, usage and config commands; JSON and brief output modes.
+- MCP stdio server for external coding agents.
+- Local HTTP API + embedded React/TypeScript GUI with SSE updates.
+- Built-in R&D analyst supporting OpenCode Go, OpenRouter, MiMo Token Plan and
+  an offline mock provider, with persistent per-project library, notes and
+  versioned Markdown deliverables.
+- Read-only project context tools, full-text PDF extraction and FTS5 library and
+  document search.
+- Apache-2.0 license, security policy, CI, CodeQL and repository protections.

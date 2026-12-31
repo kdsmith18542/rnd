@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -172,6 +174,75 @@ func Open(path string) (*Store, error) {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// BackupTo writes a consistent snapshot of the database to dst using SQLite's
+// VACUUM INTO. dst must not exist; it is created with mode 0600.
+func (s *Store) BackupTo(dst string) error {
+	abs, err := filepath.Abs(dst)
+	if err != nil {
+		return err
+	}
+	if st, err := os.Stat(abs); err == nil {
+		if st.IsDir() {
+			return fmt.Errorf("backup destination %s is a directory", abs)
+		}
+		return fmt.Errorf("backup destination %s already exists", abs)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		return err
+	}
+	quoted := strings.ReplaceAll(abs, "'", "''")
+	if _, err := s.db.Exec(`VACUUM INTO '` + quoted + `'`); err != nil {
+		return fmt.Errorf("backup database: %w", err)
+	}
+	if err := os.Chmod(abs, 0o600); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ValidateDatabase checks that path is a readable, intact rnd SQLite database.
+func ValidateDatabase(path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		return fmt.Errorf("open backup: %w", err)
+	}
+	header := make([]byte, 16)
+	_, readErr := io.ReadFull(f, header)
+	f.Close()
+	if readErr != nil || string(header) != "SQLite format 3\x00" {
+		return fmt.Errorf("%s is not a SQLite database", path)
+	}
+	u := &url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var integrity string
+	if err := db.QueryRow(`PRAGMA integrity_check`).Scan(&integrity); err != nil {
+		return fmt.Errorf("integrity check: %w", err)
+	}
+	if !strings.EqualFold(integrity, "ok") {
+		return fmt.Errorf("integrity check failed: %s", integrity)
+	}
+	for _, table := range []string{"projects", "papers", "documents", "library_fts"} {
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name=?`, table).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("not an rnd database (missing %q)", table)
+		}
+	}
+	return nil
+}
 
 func newID(prefix string) string {
 	b := make([]byte, 10)

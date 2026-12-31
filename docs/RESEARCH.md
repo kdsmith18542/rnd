@@ -1,0 +1,43 @@
+# Research sources
+
+| Source | Auth | What it provides |
+|---|---|---|
+| **Semantic Scholar Graph API** | optional free key | search, paper details, citations (with contexts), references, recommendations, TLDRs. Without a key the shared unauthenticated pool frequently returns HTTP 429; a free key raises your limit to 1 request/second |
+| **OpenAlex** | optional free key, recommended | broad open metadata, abstract reconstruction, OA PDF links, citations/related works fallbacks. OpenAlex retired the `mailto` polite pool in February 2026; without a [free key](https://openalex.org/settings/api) only a small daily budget is available |
+| **arXiv** | none | freshest preprints, PDFs |
+
+## Search and caching behaviour
+
+Search merges and de-duplicates results by DOI / arXiv ID / S2 ID / OpenAlex ID
+/ normalised title, re-ranks them with weighted reciprocal-rank scores and warns
+(without failing) when one source is unavailable.
+
+Responses are cached in SQLite (`search` 24 h, papers 7 d, citation lists 72 h);
+`--fresh` bypasses the cache.
+
+## Rate limits
+
+Rate limits are enforced per source and **persisted in SQLite**, so repeated CLI
+invocations (including agent scripts) share one pacing instead of each starting
+with a fresh burst:
+
+- Semantic Scholar: 1 req/s with a key; without a key each search makes a
+  single quick S2 attempt and falls back to the other sources immediately when
+  it is rate-limited.
+- arXiv: one request per 3 s.
+- OpenAlex: 10 req/s.
+
+arXiv queries drop stopwords and fall back from a strict AND to an OR form when
+the strict query has no hits. When a Semantic Scholar key is configured it is
+preferred for citations/recommendations; otherwise OpenAlex answers first and
+S2 is the fallback.
+
+## Full text
+
+`research_fulltext` / `rnd pdf --text` downloads the open-access PDF (the listed
+link first, then arXiv, OpenAlex and, when an email is set, Unpaywall if that
+link does not yield a PDF), stores it under `~/.local/share/rnd/`, extracts text
+with `pdftotext` and can return the passages that best match a query.
+
+`rnd doctor` reports whether `pdftotext` is installed; install `poppler-utils`
+if it is missing.

@@ -161,6 +161,9 @@ func NewRootCmd() *cobra.Command {
 		newModelsCmd(),
 		newUsageCmd(),
 		newConfigCmd(),
+		newDoctorCmd(),
+		newBackupCmd(),
+		newRestoreCmd(),
 	)
 	return root
 }

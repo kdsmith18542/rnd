@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -696,5 +698,108 @@ func TestDocumentVersionEndpoints(t *testing.T) {
 		if code, _ := s.jsonReq(http.MethodGet, path, nil); code != want {
 			t.Errorf("%s: %d, want %d", path, code, want)
 		}
+	}
+}
+
+func FuzzOriginAllowed(f *testing.F) {
+	for _, seed := range [][2]string{
+		{"", "127.0.0.1:8765"},
+		{"http://localhost:5173", "127.0.0.1:8765"},
+		{"https://evil.example", "127.0.0.1:8765"},
+		{"null", "127.0.0.1:8765"},
+		{"http://[::1]:8765", "[::1]:8765"},
+	} {
+		f.Add(seed[0], seed[1])
+	}
+	f.Fuzz(func(t *testing.T, origin, host string) {
+		r := &http.Request{Host: host, Header: http.Header{}}
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		allowed := originAllowed(r)
+		if origin == "" && !allowed {
+			t.Fatal("empty Origin must be allowed")
+		}
+		if strings.Contains(origin, "evil.") && allowed {
+			// Host is attacker-controlled in the fuzzer; only flag when the
+			// origin host cannot be a loopback/localhost origin.
+			u, err := url.Parse(origin)
+			if err == nil && u.Host != "" && !strings.EqualFold(u.Host, host) {
+				h := hostnameOnly(u.Host)
+				addr, aerr := netip.ParseAddr(h)
+				if h != "localhost" && !(aerr == nil && addr.IsLoopback()) {
+					t.Fatalf("non-loopback origin %q allowed for host %q", origin, host)
+				}
+			}
+		}
+	})
+}
+
+func TestSecurityHeadersAndCSPNonce(t *testing.T) {
+	s := newTestServer(t, false)
+	fetch := func() (*http.Response, string) {
+		t.Helper()
+		resp, err := http.Get(s.ts.URL + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET / = %d", resp.StatusCode)
+		}
+		return resp, string(raw)
+	}
+	nonceOf := func(csp string) string {
+		t.Helper()
+		const marker = "'nonce-"
+		i := strings.Index(csp, marker)
+		if i < 0 {
+			t.Fatalf("CSP has no nonce: %q", csp)
+		}
+		rest := csp[i+len(marker):]
+		j := strings.IndexByte(rest, '\'')
+		if j <= 0 {
+			t.Fatalf("malformed nonce in CSP: %q", csp)
+		}
+		return rest[:j]
+	}
+	resp1, body1 := fetch()
+	for h, want := range map[string]string{
+		"X-Content-Type-Options":       "nosniff",
+		"Referrer-Policy":              "no-referrer",
+		"X-Frame-Options":              "DENY",
+		"Cross-Origin-Opener-Policy":   "same-origin",
+		"Cross-Origin-Resource-Policy": "same-origin",
+	} {
+		if got := resp1.Header.Get(h); got != want {
+			t.Errorf("%s = %q, want %q", h, got, want)
+		}
+	}
+	csp := resp1.Header.Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'self'", "object-src 'none'", "frame-ancestors 'none'", "script-src 'self' 'nonce-"} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("CSP %q missing %q", csp, want)
+		}
+	}
+	nonce1 := nonceOf(csp)
+	if !strings.Contains(body1, `nonce="`+nonce1+`"`) {
+		t.Errorf("index script tag does not carry CSP nonce %q", nonce1)
+	}
+	if strings.Contains(body1, "__RND_NONCE__") {
+		t.Error("index still contains nonce placeholder")
+	}
+	if !strings.Contains(body1, `window.__RND_TOKEN__="test-token"`) {
+		t.Error("index lost bootstrap token")
+	}
+	resp2, _ := fetch()
+	nonce2 := nonceOf(resp2.Header.Get("Content-Security-Policy"))
+	resp3, _ := fetch()
+	nonce3 := nonceOf(resp3.Header.Get("Content-Security-Policy"))
+	if nonce3 == nonce2 || nonce3 == nonce1 {
+		t.Errorf("CSP nonces were not unique: %q %q %q", nonce1, nonce2, nonce3)
 	}
 }
