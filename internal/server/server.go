@@ -384,9 +384,9 @@ func inspectGit(ctx context.Context, dir string) GitInfo {
 			info.Status = research.TruncateText(status, 4000)
 		}
 	}
-	if out, err := runGit(ctx, dir, "diff", "--no-color", "HEAD"); err == nil {
+	if out, err := runGit(ctx, dir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "HEAD"); err == nil {
 		info.Diff = research.TruncateText(out, 60000)
-	} else if out, err := runGit(ctx, dir, "diff", "--no-color"); err == nil {
+	} else if out, err := runGit(ctx, dir, "diff", "--no-color", "--no-ext-diff", "--no-textconv"); err == nil {
 		info.Diff = research.TruncateText(out, 60000)
 	}
 	if out, err := runGit(ctx, dir, "ls-files", "--others", "--exclude-standard"); err == nil {
@@ -398,7 +398,18 @@ func inspectGit(ctx context.Context, dir string) GitInfo {
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "git", append([]string{"-C", dir}, args...)...)
+	cleanDir := filepath.Clean(dir)
+	if abs, err := filepath.Abs(cleanDir); err == nil {
+		cleanDir = abs
+	}
+	// The project directory is a user-selected local path, not a command
+	// argument: pass it via cmd.Dir and keep git arguments fixed. Disable
+	// repository-controlled helpers (fsmonitor, external diff, textconv, pager,
+	// prompts) so inspecting an untrusted repository cannot execute commands.
+	gitArgs := append([]string{"--no-pager", "-c", "core.fsmonitor=false"}, args...)
+	cmd := exec.CommandContext(cctx, "git", gitArgs...)
+	cmd.Dir = cleanDir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
 	out, err := cmd.Output()
 	return string(out), err
 }

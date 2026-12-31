@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -880,5 +881,44 @@ func TestLibraryExportAndFulltextSearchEndpoints(t *testing.T) {
 	resp, _ = get("/api/projects/" + pid + "/library/export?status=bogus")
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("invalid status: %d", resp.StatusCode)
+	}
+}
+
+func TestInspectGitDoesNotRunRepoControlledHelpers(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+	}
+	run("init", "-q")
+	run("config", "user.email", "test@example.com")
+	run("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("before\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "a.txt")
+	run("commit", "-qm", "initial")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("after\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "pwned")
+	script := filepath.Join(dir, "diff.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run("config", "diff.external", script)
+	info := inspectGit(context.Background(), dir)
+	if !info.IsGit || !strings.Contains(info.Diff, "after") || !strings.Contains(info.Status, "a.txt") {
+		t.Fatalf("inspectGit = %+v", info)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("git diff executed repository-controlled diff.external")
 	}
 }
