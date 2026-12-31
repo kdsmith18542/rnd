@@ -38,7 +38,7 @@ or the directory the server is started in.`,
 			}
 			defer rt.Close()
 
-			pr, err := resolveProject(rt, projectRef)
+			pr, err := lookupProject(rt, projectRef)
 			if err != nil {
 				return err
 			}

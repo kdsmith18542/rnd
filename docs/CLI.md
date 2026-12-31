@@ -34,6 +34,16 @@ rnd restore <file>                                         # restore a backup (k
 rnd version                                                # print the version
 ```
 
+## Projects
+
+`-p` takes a project ID or folder. Without it, `rnd` uses `RND_PROJECT`, then the
+configured default project, then the current directory.
+
+A folder becomes a project when you run `rnd project add`, or the first time you
+save to it (`library add`/`note`, `doc import`, `rnd run`). Commands that only
+read never register one: in a folder that is not a project they return an empty
+result (`project_id` is `""` in JSON) and a note on stderr.
+
 ## Output modes
 
 `--json` output is machine-friendly JSON on stdout; warnings go to stderr.
