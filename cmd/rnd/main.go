@@ -5,7 +5,7 @@ package main
 import (
 	"os"
 
-	"github.com/keith/rnd/internal/cli"
+	"github.com/kdsmith18542/rnd/internal/cli"
 )
 
 func main() {

@@ -21,10 +21,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/keith/rnd/internal/llm"
-	"github.com/keith/rnd/internal/model"
-	"github.com/keith/rnd/internal/research"
-	"github.com/keith/rnd/internal/store"
+	"github.com/kdsmith18542/rnd/internal/llm"
+	"github.com/kdsmith18542/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/research"
+	"github.com/kdsmith18542/rnd/internal/store"
 )
 
 type ToolContext struct {

@@ -7,9 +7,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/keith/rnd/internal/agent"
-	"github.com/keith/rnd/internal/server"
-	"github.com/keith/rnd/internal/version"
+	"github.com/kdsmith18542/rnd/internal/agent"
+	"github.com/kdsmith18542/rnd/internal/server"
+	"github.com/kdsmith18542/rnd/internal/version"
 )
 
 func newServeCmd(gui bool) *cobra.Command {

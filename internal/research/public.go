@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/keith/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/model"
 )
 
 type SearchOptions struct {

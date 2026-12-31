@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/keith/rnd/internal/config"
-	"github.com/keith/rnd/internal/model"
-	"github.com/keith/rnd/internal/store"
+	"github.com/kdsmith18542/rnd/internal/config"
+	"github.com/kdsmith18542/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/store"
 )
 
 const (
@@ -27,7 +27,7 @@ const (
 	DefaultArxivBaseURL    = "https://export.arxiv.org/api"
 	DefaultArxivPDFBaseURL = "https://arxiv.org/pdf"
 
-	userAgent = "rnd/0.1 (research workbench; https://github.com/keith/rnd)"
+	userAgent = "rnd/0.1 (research workbench; https://github.com/kdsmith18542/rnd)"
 )
 
 var (

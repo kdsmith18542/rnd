@@ -16,13 +16,13 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/keith/rnd/internal/config"
-	"github.com/keith/rnd/internal/events"
-	"github.com/keith/rnd/internal/llm"
-	"github.com/keith/rnd/internal/model"
-	"github.com/keith/rnd/internal/research"
-	"github.com/keith/rnd/internal/store"
-	"github.com/keith/rnd/internal/version"
+	"github.com/kdsmith18542/rnd/internal/config"
+	"github.com/kdsmith18542/rnd/internal/events"
+	"github.com/kdsmith18542/rnd/internal/llm"
+	"github.com/kdsmith18542/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/research"
+	"github.com/kdsmith18542/rnd/internal/store"
+	"github.com/kdsmith18542/rnd/internal/version"
 )
 
 // Runtime bundles the shared services used by CLI commands.

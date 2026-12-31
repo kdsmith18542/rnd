@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/keith/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/model"
 )
 
 // Hub is a small in-process pub/sub bus used to fan agent events out to SSE clients.

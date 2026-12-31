@@ -9,9 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/keith/rnd/internal/agent"
-	"github.com/keith/rnd/internal/model"
-	"github.com/keith/rnd/internal/research"
+	"github.com/kdsmith18542/rnd/internal/agent"
+	"github.com/kdsmith18542/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/research"
 )
 
 func newRunCmd() *cobra.Command {

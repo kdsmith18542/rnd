@@ -11,8 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/keith/rnd/internal/model"
-	"github.com/keith/rnd/internal/store"
+	"github.com/kdsmith18542/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/store"
 )
 
 func newDocumentCmd() *cobra.Command {

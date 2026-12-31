@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/keith/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/model"
 )
 
 type FullTextResult struct {

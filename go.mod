@@ -1,4 +1,4 @@
-module github.com/keith/rnd
+module github.com/kdsmith18542/rnd
 
 go 1.26.0
 

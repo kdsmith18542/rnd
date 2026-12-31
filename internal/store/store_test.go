@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/keith/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/model"
 )
 
 func newTestStore(t *testing.T) *Store {

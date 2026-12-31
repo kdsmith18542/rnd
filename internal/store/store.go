@@ -17,7 +17,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/keith/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/model"
 )
 
 var ErrNotFound = errors.New("not found")

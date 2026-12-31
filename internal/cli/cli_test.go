@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/keith/rnd/internal/config"
-	"github.com/keith/rnd/internal/model"
-	"github.com/keith/rnd/internal/research"
-	"github.com/keith/rnd/internal/store"
+	"github.com/kdsmith18542/rnd/internal/config"
+	"github.com/kdsmith18542/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/research"
+	"github.com/kdsmith18542/rnd/internal/store"
 )
 
 func setupCLIEnv(t *testing.T) {

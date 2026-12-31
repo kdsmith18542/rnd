@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 BIN := bin/rnd
 VERSION ?= 0.1.0
-LDFLAGS := -s -w -X github.com/keith/rnd/internal/version.Version=$(VERSION)
+LDFLAGS := -s -w -X github.com/kdsmith18542/rnd/internal/version.Version=$(VERSION)
 
 .PHONY: build build-ui build-go build-dev test vet fmt clean install
 

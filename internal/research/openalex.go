@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/keith/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/model"
 )
 
 const oaSelect = "id,doi,title,display_name,publication_year,publication_date,ids,authorships,primary_location,best_oa_location,open_access,cited_by_count,referenced_works_count,referenced_works,related_works,abstract_inverted_index,primary_topic,content_urls,has_fulltext,type"

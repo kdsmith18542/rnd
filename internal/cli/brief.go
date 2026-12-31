@@ -3,8 +3,8 @@ package cli
 import (
 	"strings"
 
-	"github.com/keith/rnd/internal/model"
-	"github.com/keith/rnd/internal/research"
+	"github.com/kdsmith18542/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/research"
 )
 
 // briefPaper renders a compact, harness-friendly paper summary for --brief

@@ -1,5 +1,11 @@
 # rnd — an R&D workbench for research-driven coding projects
 
+[![CI](https://github.com/kdsmith18542/rnd/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kdsmith18542/rnd/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/kdsmith18542/rnd/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/kdsmith18542/rnd/actions/workflows/codeql.yml)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/kdsmith18542/rnd)](go.mod)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Security Policy](https://img.shields.io/badge/Security-Policy-green.svg)](SECURITY.md)
+
 `rnd` is a local-first tool for doing **literature-grounded R&D** on software
 projects. It combines three things that normally live in separate tools:
 

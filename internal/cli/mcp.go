@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/keith/rnd/internal/mcp"
+	"github.com/kdsmith18542/rnd/internal/mcp"
 )
 
 func newMCPCmd() *cobra.Command {

@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/keith/rnd/internal/config"
-	"github.com/keith/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/config"
+	"github.com/kdsmith18542/rnd/internal/model"
 )
 
 func testConfig(t *testing.T, mutate func(*config.Config)) *config.Manager {

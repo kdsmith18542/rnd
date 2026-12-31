@@ -9,8 +9,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/keith/rnd/internal/config"
-	"github.com/keith/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/config"
+	"github.com/kdsmith18542/rnd/internal/model"
 )
 
 func fmtContext(n int) string {

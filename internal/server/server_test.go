@@ -16,13 +16,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/keith/rnd/internal/agent"
-	"github.com/keith/rnd/internal/config"
-	"github.com/keith/rnd/internal/events"
-	"github.com/keith/rnd/internal/llm"
-	"github.com/keith/rnd/internal/model"
-	"github.com/keith/rnd/internal/research"
-	"github.com/keith/rnd/internal/store"
+	"github.com/kdsmith18542/rnd/internal/agent"
+	"github.com/kdsmith18542/rnd/internal/config"
+	"github.com/kdsmith18542/rnd/internal/events"
+	"github.com/kdsmith18542/rnd/internal/llm"
+	"github.com/kdsmith18542/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/research"
+	"github.com/kdsmith18542/rnd/internal/store"
 )
 
 const serverArxivFeed = `<?xml version="1.0" encoding="UTF-8"?>
