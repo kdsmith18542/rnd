@@ -378,7 +378,12 @@ func TestResearchLibraryAndDocumentsFlow(t *testing.T) {
 	exported := res["path"].(string)
 	wantPath := filepath.Join(s.projectDir, "rnd-docs", "server-plan.md")
 	if exported != wantPath {
-		t.Fatalf("export path = %q, want %q", exported, wantPath)
+		// On macOS /var is a symlink to /private/var, so compare resolved paths.
+		gotResolved, gotErr := filepath.EvalSymlinks(exported)
+		wantResolved, wantErr := filepath.EvalSymlinks(wantPath)
+		if gotErr != nil || wantErr != nil || gotResolved != wantResolved {
+			t.Fatalf("export path = %q, want %q", exported, wantPath)
+		}
 	}
 	raw, err := os.ReadFile(exported)
 	if err != nil || string(raw) != doc.Content {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -52,8 +53,11 @@ func TestUserDirPrecedence(t *testing.T) {
 	xdgData := filepath.Join(root, "xdg-data")
 	t.Setenv("XDG_CONFIG_HOME", xdgCfg)
 	t.Setenv("XDG_DATA_HOME", xdgData)
-	if got, want := UserConfigDir(), filepath.Join(xdgCfg, "rnd"); got != want {
-		t.Fatalf("UserConfigDir XDG = %q, want %q", got, want)
+	// os.UserConfigDir ignores XDG_CONFIG_HOME on macOS and uses the platform path.
+	if runtime.GOOS != "darwin" {
+		if got, want := UserConfigDir(), filepath.Join(xdgCfg, "rnd"); got != want {
+			t.Fatalf("UserConfigDir XDG = %q, want %q", got, want)
+		}
 	}
 	if got, want := UserDataDir(), filepath.Join(xdgData, "rnd"); got != want {
 		t.Fatalf("UserDataDir XDG = %q, want %q", got, want)
