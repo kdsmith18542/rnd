@@ -402,7 +402,7 @@ func (tb *Toolbox) researchRecommendTool() *Tool {
 func (tb *Toolbox) researchFulltextTool() *Tool {
 	return &Tool{
 		Name:        "research_fulltext",
-		Description: "Download the open-access PDF of a paper, extract its text and either return the opening text or search inside it for relevant excerpts (pass query). Use this to read methods, results, limitations and numbers in detail — not just abstracts. If no open-access PDF is available the tool returns an error.",
+		Description: "Download the open-access PDF of a paper, extract its text and either return the opening text or search inside it for relevant excerpts (pass query). Query results include PDF page numbers — cite them as (Author, Year, p. N). Use this to read methods, results, limitations and numbers in detail — not just abstracts. If no open-access PDF is available the tool returns an error.",
 		Parameters: mustSchema(`{
 			"type":"object",
 			"properties":{
@@ -436,14 +436,16 @@ func (tb *Toolbox) researchFulltextTool() *Tool {
 				return nil, err
 			}
 			text := ft.Text
-			out := map[string]any{"paper_id": ft.PaperID, "title": ft.Title, "pdf_url": ft.PDFURL, "total_chars": ft.Chars}
+			out := map[string]any{"paper_id": ft.PaperID, "title": ft.Title, "pdf_url": ft.PDFURL, "total_chars": ft.Chars, "pages": ft.Pages}
 			if q := strings.TrimSpace(a.Query); q != "" {
-				excerpts := research.FindExcerpts(text, q, 6)
+				excerpts := research.FindPageExcerpts(text, q, 6)
 				out["query"] = q
 				out["excerpts"] = excerpts
 				if len(excerpts) == 0 {
 					out["note"] = "No paragraphs matched the query. Here is the opening text instead."
 					out["text"] = truncRunes(text, a.MaxChars)
+				} else {
+					out["note"] = "Each excerpt carries its 1-based PDF page number (page). Cite page-specific claims as (Author, Year, p. N)."
 				}
 			} else {
 				truncated := utf8.RuneCountInString(text) > a.MaxChars
@@ -453,7 +455,7 @@ func (tb *Toolbox) researchFulltextTool() *Tool {
 					out["note"] = "Text truncated. Pass a query to jump to specific sections, or increase max_chars."
 				}
 			}
-			return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"chars": ft.Chars}}, nil
+			return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"chars": ft.Chars, "pages": ft.Pages}}, nil
 		},
 	}
 }

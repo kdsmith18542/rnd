@@ -4,12 +4,13 @@ import {
   BookOpen,
   BookmarkCheck,
   Compass,
+  Download,
   Library,
   Loader2,
   Search,
   X,
 } from 'lucide-react';
-import { api, errorMessage } from '../api';
+import { api, apiURL, errorMessage } from '../api';
 import type { LibraryItem, Paper, Project, SearchResult } from '../types';
 import PaperDetail from './PaperDetail';
 import { STATUS_LABEL, authorsLine, fmtNum, samePaper, sourceLabel, timeAgo } from '../utils';
@@ -258,20 +259,30 @@ export default function ResearchView({ project, onToast }: Props) {
             </form>
           ) : (
             <div className="search-form">
-              <div className="search-input-wrap">
-                <Search size={15} className="search-icon" />
-                <input
-                  className="input search-input"
-                  value={libFilter}
-                  onChange={(e) => setLibFilter(e.target.value)}
-                  placeholder="Search saved papers: titles, abstracts, notes, tags…"
-                  aria-label="Full-text search the project library"
-                />
-                {libFilter ? (
-                  <button type="button" className="icon-btn search-clear" onClick={() => setLibFilter('')} title="Clear search">
-                    <X size={14} />
-                  </button>
-                ) : null}
+              <div className="search-line">
+                <div className="search-input-wrap">
+                  <Search size={15} className="search-icon" />
+                  <input
+                    className="input search-input"
+                    value={libFilter}
+                    onChange={(e) => setLibFilter(e.target.value)}
+                    placeholder="Search saved papers: titles, abstracts, full text, notes, tags…"
+                    aria-label="Full-text search the project library"
+                  />
+                  {libFilter ? (
+                    <button type="button" className="icon-btn search-clear" onClick={() => setLibFilter('')} title="Clear search">
+                      <X size={14} />
+                    </button>
+                  ) : null}
+                </div>
+                <a
+                  className="btn btn-sm"
+                  href={apiURL(`/api/projects/${project.id}/library/export?format=bibtex&download=1`)}
+                  download="rnd-library.bib"
+                  title="Export all saved papers as BibTeX"
+                >
+                  <Download size={14} /> BibTeX
+                </a>
               </div>
             </div>
           )}
@@ -355,7 +366,7 @@ export default function ResearchView({ project, onToast }: Props) {
               ) : filteredLibrary.length === 0 ? (
                 <div className="list-state">
                   <div>{libSearchActive ? <>No library papers match “{libFilterText}”.</> : 'No papers saved yet.'}</div>
-                  {libSearchActive ? <div className="muted small">Search covers titles, abstracts, TLDRs, tags and notes.</div> : null}
+                  {libSearchActive ? <div className="muted small">Search covers titles, abstracts, TLDRs, tags, notes, and extracted full text.</div> : null}
                 </div>
               ) : (
                 <>
@@ -383,6 +394,7 @@ export default function ResearchView({ project, onToast }: Props) {
                           ))}
                         </div>
                       ) : null}
+                      {it.snippet ? <div className="lib-note-preview lib-snippet">“{it.snippet}”</div> : null}
                       {it.notes && it.notes.length > 0 ? (
                         <div className="lib-note-preview">{it.notes[it.notes.length - 1].body}</div>
                       ) : null}

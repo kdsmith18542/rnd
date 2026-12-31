@@ -122,15 +122,11 @@ CREATE TABLE IF NOT EXISTS document_versions (
 	saved_at INTEGER NOT NULL,
 	PRIMARY KEY (document_id, version)
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS library_fts USING fts5(
-	paper_id UNINDEXED,
-	project_id UNINDEXED,
-	title,
-	abstract,
-	tldr,
-	notes,
-	tags,
-	tokenize='unicode61 remove_diacritics 2'
+CREATE TABLE IF NOT EXISTS paper_fulltext (
+	paper_id TEXT PRIMARY KEY,
+	text TEXT NOT NULL,
+	page_count INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
 	document_id UNINDEXED,
@@ -142,6 +138,18 @@ CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
 	tokenize='unicode61 remove_diacritics 2'
 );
 `
+
+const libraryFTSSchema = `CREATE VIRTUAL TABLE IF NOT EXISTS library_fts USING fts5(
+	paper_id UNINDEXED,
+	project_id UNINDEXED,
+	title,
+	abstract,
+	tldr,
+	notes,
+	tags,
+	fulltext,
+	tokenize='unicode61 remove_diacritics 2'
+);`
 
 func Open(path string) (*Store, error) {
 	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
@@ -158,6 +166,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	st := &Store{db: db}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
@@ -166,11 +175,88 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	st := &Store{db: db}
+	if err := st.migrateLibraryFTS(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate library search index: %w", err)
+	}
 	// Expired responses are otherwise only removed when the same key is read again.
 	_, _ = db.Exec(`DELETE FROM api_cache WHERE expires_at < ?`, time.Now().UnixMilli())
 	st.syncFTSIndexes()
 	return st, nil
+}
+
+// migrateLibraryFTS upgrades databases whose library_fts index predates the
+// fulltext column. FTS tables are derived data, so recreating and rebuilding
+// the index is safe.
+func (s *Store) migrateLibraryFTS() error {
+	var existing string
+	err := s.db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='library_fts'`).Scan(&existing)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if strings.Contains(existing, "fulltext") {
+		return nil
+	}
+	if _, err := s.db.Exec(`DROP TABLE IF EXISTS library_fts`); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(libraryFTSSchema); err != nil {
+		return err
+	}
+	s.rebuildLibraryFTS()
+	return nil
+}
+
+// SaveFullText stores extracted paper text for full-text library search. The
+// text is re-indexed into every project library that contains the paper.
+func (s *Store) SaveFullText(paperID, text string) error {
+	if strings.TrimSpace(paperID) == "" {
+		return errors.New("paper_id is required")
+	}
+	var existing string
+	err := s.db.QueryRow(`SELECT text FROM paper_fulltext WHERE paper_id=?`, paperID).Scan(&existing)
+	if err == nil && existing == text {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	pages := 0
+	if text != "" {
+		pages = strings.Count(text, "\f") + 1
+	}
+	if _, err := s.db.Exec(`INSERT INTO paper_fulltext(paper_id, text, page_count, updated_at) VALUES(?,?,?,?)
+		ON CONFLICT(paper_id) DO UPDATE SET text=excluded.text, page_count=excluded.page_count, updated_at=excluded.updated_at`,
+		paperID, text, pages, time.Now().UnixMilli()); err != nil {
+		return err
+	}
+	return s.reindexPaperFullText(paperID)
+}
+
+func (s *Store) reindexPaperFullText(paperID string) error {
+	rows, err := s.db.Query(`SELECT project_id FROM project_papers WHERE paper_id=?`, paperID)
+	if err != nil {
+		return err
+	}
+	var projectIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		projectIDs = append(projectIDs, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, projectID := range projectIDs {
+		if err := s.reindexLibraryItem(projectID, paperID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -1366,9 +1452,11 @@ func ftsExpr(tokens []string, op string) string {
 // reindexLibraryItem refreshes one row of the library FTS index. It is a no-op
 // (deleting the row) when the paper is not in the project's library.
 func (s *Store) reindexLibraryItem(projectID, paperID string) error {
-	var raw, tags string
-	err := s.db.QueryRow(`SELECT p.data, pp.tags FROM project_papers pp JOIN papers p ON p.id = pp.paper_id
-		WHERE pp.project_id=? AND pp.paper_id=?`, projectID, paperID).Scan(&raw, &tags)
+	var raw, tags, fulltext string
+	err := s.db.QueryRow(`SELECT p.data, pp.tags,
+		COALESCE((SELECT f.text FROM paper_fulltext f WHERE f.paper_id = pp.paper_id), '')
+		FROM project_papers pp JOIN papers p ON p.id = pp.paper_id
+		WHERE pp.project_id=? AND pp.paper_id=?`, projectID, paperID).Scan(&raw, &tags, &fulltext)
 	if errors.Is(err, sql.ErrNoRows) {
 		_, derr := s.db.Exec(`DELETE FROM library_fts WHERE project_id=? AND paper_id=?`, projectID, paperID)
 		return derr
@@ -1389,8 +1477,8 @@ func (s *Store) reindexLibraryItem(projectID, paperID string) error {
 	if _, err := s.db.Exec(`DELETE FROM library_fts WHERE project_id=? AND paper_id=?`, projectID, paperID); err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO library_fts(paper_id, project_id, title, abstract, tldr, notes, tags) VALUES(?,?,?,?,?,?,?)`,
-		paperID, projectID, p.Title, p.Abstract, p.TLDR, nb.String(), strings.ReplaceAll(tags, ",", " "))
+	_, err = s.db.Exec(`INSERT INTO library_fts(paper_id, project_id, title, abstract, tldr, notes, tags, fulltext) VALUES(?,?,?,?,?,?,?,?)`,
+		paperID, projectID, p.Title, p.Abstract, p.TLDR, nb.String(), strings.ReplaceAll(tags, ",", " "), fulltext)
 	return err
 }
 
@@ -1488,10 +1576,24 @@ func (s *Store) SearchLibrary(projectID, query string, limit int) ([]*model.Libr
 	for _, id := range ids {
 		it, ierr := s.GetLibraryItem(projectID, id)
 		if ierr == nil {
+			it.Snippet = s.fulltextSnippet(projectID, id, tokens)
 			items = append(items, it)
 		}
 	}
 	return items, nil
+}
+
+// fulltextSnippet returns a highlighted excerpt from a paper's indexed full
+// text when the search matched that column, or "" otherwise.
+func (s *Store) fulltextSnippet(projectID, paperID string, tokens []string) string {
+	var snip string
+	err := s.db.QueryRow(`SELECT snippet(library_fts, 7, '', '', '…', 24) FROM library_fts
+		WHERE library_fts MATCH ? AND project_id=? AND paper_id=? LIMIT 1`,
+		ftsExpr(tokens, "OR"), projectID, paperID).Scan(&snip)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(snip)
 }
 
 func (s *Store) ftsIDs(q, projectID string, tokens []string, limit int) ([]string, error) {

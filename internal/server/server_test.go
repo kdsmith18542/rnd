@@ -803,3 +803,77 @@ func TestSecurityHeadersAndCSPNonce(t *testing.T) {
 		t.Errorf("CSP nonces were not unique: %q %q %q", nonce1, nonce2, nonce3)
 	}
 }
+
+func TestLibraryExportAndFulltextSearchEndpoints(t *testing.T) {
+	s := newTestServer(t, false)
+	pid := s.createProject()
+	p1 := &model.Paper{
+		Title: "Fast Inference via Speculative Decoding", Year: 2023, Venue: "ICML",
+		Authors: []model.Author{{Name: "Yaniv Leviathan"}}, ArxivID: "2211.17192",
+	}
+	p2 := &model.Paper{Title: "Soil Microbiology", Year: 2020, Authors: []model.Author{{Name: "Ada Lovelace"}}}
+	id1, err := s.app.Store.SavePaper(p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := s.app.Store.SavePaper(p2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.app.Store.AddToLibrary(pid, id1, "reading", "decoding"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.app.Store.AddToLibrary(pid, id2, "used", "biology"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.app.Store.SaveFullText(id1, "Page one mentions trees.\f\nPage two reports acceptance rates for draft models."); err != nil {
+		t.Fatal(err)
+	}
+
+	// Full-text library search returns the paper with a snippet.
+	code, body := s.req(http.MethodGet, "/api/projects/"+pid+"/library?q=acceptance+rates", s.token, nil)
+	if code != http.StatusOK || !strings.Contains(string(body), `"snippet"`) || !strings.Contains(string(body), "acceptance") {
+		t.Fatalf("fulltext search: %d %s", code, body)
+	}
+
+	get := func(path string) (*http.Response, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, s.ts.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+s.token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp, string(raw)
+	}
+	resp, raw := get("/api/projects/" + pid + "/library/export?format=bibtex&download=1")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bibtex export: %d %s", resp.StatusCode, raw)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "bibtex") {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	if cd := resp.Header.Get("Content-Disposition"); !strings.Contains(cd, "rnd-library.bib") {
+		t.Errorf("Content-Disposition = %q", cd)
+	}
+	if !strings.Contains(raw, "@article{leviathan2023fast,") || !strings.Contains(raw, "@misc{lovelace2020soil,") {
+		t.Errorf("bibtex body:\n%s", raw)
+	}
+	resp, raw = get("/api/projects/" + pid + "/library/export?format=ris&status=used")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(raw, "TY  - GEN") || strings.Contains(raw, "Speculative") {
+		t.Errorf("ris filtered export: %d\n%s", resp.StatusCode, raw)
+	}
+	resp, raw = get("/api/projects/" + pid + "/library/export?format=csl")
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, "bibtex or ris") {
+		t.Errorf("invalid format: %d %s", resp.StatusCode, raw)
+	}
+	resp, _ = get("/api/projects/" + pid + "/library/export?status=bogus")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("invalid status: %d", resp.StatusCode)
+	}
+}

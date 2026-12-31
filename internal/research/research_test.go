@@ -615,3 +615,35 @@ func TestCleanPDFText(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestPageExcerpts(t *testing.T) {
+	text := "Intro paragraph about compilers.\n\nRetrieval augmented generation improves code generation by fetching evidence.\n\f\n12\n\nOn page two retrieval augmented generation reduces hallucinations in long answers, with acceptance rates reported in Table 2."
+	if got := PageCount(text); got != 2 {
+		t.Fatalf("PageCount = %d", got)
+	}
+	if got := PageCount(""); got != 0 {
+		t.Fatalf("PageCount empty = %d", got)
+	}
+	ex := FindPageExcerpts(text, "retrieval augmented generation", 2)
+	if len(ex) != 2 {
+		t.Fatalf("excerpts = %+v", ex)
+	}
+	if ex[0].Page != 1 || !strings.Contains(ex[0].Text, "improves code generation") {
+		t.Errorf("excerpt 0 = %+v", ex[0])
+	}
+	if ex[1].Page != 2 || !strings.Contains(ex[1].Text, "acceptance rates") {
+		t.Errorf("excerpt 1 = %+v", ex[1])
+	}
+	if flat := FindExcerpts(text, "retrieval augmented generation", 2); len(flat) != 2 || flat[0] != ex[0].Text || flat[1] != ex[1].Text {
+		t.Errorf("FindExcerpts = %v", flat)
+	}
+	if got := FindPageExcerpts(text, "zzz", 3); len(got) != 0 {
+		t.Errorf("unexpected excerpts: %+v", got)
+	}
+	// A short paragraph should not merge with a paragraph on the next page.
+	edge := "Short match here.\f\nShort match continuation on next page with retrieval augmented generation details that make it long enough to stand alone."
+	ex = FindPageExcerpts(edge, "match", 1)
+	if len(ex) != 1 || ex[0].Page != 1 || strings.Contains(ex[0].Text, "continuation") {
+		t.Errorf("cross-page merge = %+v", ex)
+	}
+}

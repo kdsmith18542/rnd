@@ -7,12 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Added
 
+- BibTeX and RIS export for project libraries (`rnd library export`,
+  `GET /api/projects/{id}/library/export`, and a BibTeX download button in the
+  GUI library tab) with deterministic, collision-safe citation keys.
+- Full-text library search: extracted PDF text is stored in SQLite and indexed
+  in FTS5 alongside titles/abstracts/notes/tags, with matching excerpts in
+  search results (CLI JSON, HTTP API and GUI).
+- Page-aware full-text excerpts: `research_fulltext` query results carry PDF
+  page numbers and the analyst prompt asks for page-level citations; full-text
+  results report page counts.
+- macOS release binaries (`darwin` amd64/arm64) alongside Linux builds, plus a
+  macOS CI test job.
 - CI workflow (Go format/vet/race tests/build, web lint/tests/build,
   govulncheck), CodeQL, dependency review and Dependabot configuration.
-- Release workflow for `v*` tags: Linux amd64/arm64 binaries with embedded web
-  UI, SHA-256 checksums, SBOM, build provenance attestation and GitHub release.
+- Release workflow for `v*` tags: Linux and macOS amd64/arm64 binaries with
+  embedded web UI, SHA-256 checksums, SBOM, build provenance attestation and
+  GitHub release.
 - `rnd doctor` for checking configuration, database, providers and external
   tools.
 - `rnd backup` and `rnd restore` for consistent SQLite database snapshots with

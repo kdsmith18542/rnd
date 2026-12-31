@@ -1215,6 +1215,11 @@ a:hover {
   gap: 4px;
   margin-top: 2px;
 }
+.lib-snippet {
+  border-left-color: var(--accent);
+  font-style: italic;
+}
+
 .lib-note-preview {
   font-size: 12px;
   color: var(--muted);

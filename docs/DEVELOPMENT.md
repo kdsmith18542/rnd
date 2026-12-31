@@ -6,7 +6,7 @@ policy and coding guidelines.
 ## Build commands
 
 ```bash
-make build          # UI + release binary -> bin/rnd
+make build          # UI + release binary for the host OS -> bin/rnd
 make build-dev      # Go only (no embedded UI; serves a placeholder page)
 make test           # go test ./...
 make vet            # go vet ./...
@@ -49,11 +49,13 @@ servers, the OpenAI-compatible streaming client (tool calls, reasoning, retries,
 error envelopes), the analyst loop (documents, research and search tools,
 query-relevant system prompt selection, read-only confinement, compaction,
 interruption), configuration and permissions, the events hub, fuzz targets for
-identifier normalisation and Origin checks, the CLI (`doc show`, stdout export,
-`--brief` JSON, kind/status filters, query validation, `RND_PROJECT` precedence,
-`doctor`, `backup`/`restore`), the MCP protocol (including search tools), and
-the HTTP API (auth, security headers/CSP, masking, projects, library/document
-search, documents, sessions with the offline mock provider, SSE).
+identifier normalisation and Origin checks, BibTeX/RIS citation export,
+full-text library indexing and schema migration, page-aware excerpts, the CLI
+(`doc show`, stdout export, `--brief` JSON, kind/status filters, query
+validation, `RND_PROJECT` precedence, `doctor`, `backup`/`restore`, library
+export), the MCP protocol (including search tools), and the HTTP API (auth,
+security headers/CSP, masking, projects, library/document search and export,
+documents, sessions with the offline mock provider, SSE).
 
 ## Research data and repository hygiene
 
@@ -80,8 +82,8 @@ cd .. && node scripts/gen-third-party-notices.mjs
 
 Pushing a `vX.Y.Z` tag triggers `.github/workflows/release.yml`, which:
 
-1. builds the web UI and static Linux binaries for `amd64` and `arm64` with the
-   version injected into `internal/version`;
+1. builds the web UI and static Linux and macOS binaries for `amd64` and
+   `arm64` with the version injected into `internal/version`;
 2. packages each binary with `LICENSE`, `NOTICE`, `README.md` and
    `THIRD_PARTY_NOTICES.md`, and writes `checksums.txt` (SHA-256);
 3. generates an SPDX SBOM with `anchore/sbom-action`;

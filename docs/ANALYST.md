@@ -22,13 +22,18 @@ deletes its history.
 
 The project's README/AGENTS.md, library and documents are part of every session,
 so research compounds across sessions. SQLite FTS5 indexes library titles,
-abstracts, TLDRs, tags and notes plus document titles and content: the system
+abstracts, TLDRs, tags, notes and extracted full text plus document titles and
+content: the system
 prompt surfaces saved papers and documents **matching the latest user request**
 first (then recent additions) instead of always listing the newest 30/15, and
 `library_search` / `search_documents` (CLI, MCP and GUI too) retrieve older
 material by full text without pulling the whole library into context. Papers
 matching every query term rank first, followed by remaining any-term matches in
 bm25 relevance order.
+
+The system prompt asks the analyst to ground claims in papers, include a
+References section, and cite page numbers (`(Author et al., Year, p. N)`) when a
+claim comes from a `research_fulltext` excerpt.
 
 ## Sessions and streaming
 

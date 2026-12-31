@@ -56,6 +56,7 @@ type LibraryItem struct {
 	Tags    []string  `json:"tags,omitempty"`
 	AddedAt time.Time `json:"added_at"`
 	Notes   []Note    `json:"notes,omitempty"`
+	Snippet string    `json:"snippet,omitempty"` // matching full-text excerpt for search results
 }
 
 // ---- Projects ----
