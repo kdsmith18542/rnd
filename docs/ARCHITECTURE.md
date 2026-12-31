@@ -1,34 +1,42 @@
 # Architecture
 
 ```
-┌──────────────────────────── GUI (React/TS, embedded) ───────────────────────────┐
-│  Sidebar: projects      Research: search · library · paper detail · notes       │
-│                         Analyst: sessions · streaming chat · tool cards         │
-│                         Documents: deliverables · Markdown reader · export      │
-└───────────────────────────────────┬──────────────────────────────────────────────┘
-                                    │ localhost HTTP + SSE, per-run bearer token
-┌───────────────────────────────────▼──────────────────────────────────────────────┐
-│ Go core — one static binary (cmd/rnd + internal/*)                                │
+┌──────────────────────── GUI (React/TypeScript, embedded) ────────────────────────┐
+│ Sidebar     projects                                                             │
+│ Research    search · library · paper detail · notes                              │
+│ Analyst     sessions · streaming chat · tool cards                               │
+│ Documents   deliverables · Markdown reader · export                              │
+└────────────────────────────────────────┬─────────────────────────────────────────┘
+                                         │ localhost HTTP + SSE, per-run bearer token
+┌────────────────────────────────────────▼─────────────────────────────────────────┐
+│ Go core: one static binary (cmd/rnd + internal/*)                                │
 │                                                                                  │
-│  internal/research   Semantic Scholar · OpenAlex · arXiv · OpenAlex fallbacks    │
-│                      merge/dedupe · rate limits · retry/backoff · SQLite cache   │
-│  internal/llm        OpenAI-compatible SSE client · providers · model catalog    │
-│                      usage meters · offline mock provider                         │
-│  internal/agent      analyst loop · tools · compaction · system prompt builder   │
-│  internal/mcp        MCP stdio server for external agent harnesses               │
-│  internal/server     HTTP API, SSE hub, static assets, token auth, export        │
-│  internal/store      SQLite (papers, aliases, cache, projects, library, notes,   │
-│                      sessions, messages, documents, FTS5 search indexes)         │
-│  internal/cli        cobra commands                                               │
-└───────────┬──────────────────────────────────────────────────────┬───────────────┘
-            │ OpenAI-compatible streaming APIs                     │ MCP stdio / CLI
-   OpenCode Go · OpenRouter · MiMo Token Plan              OpenCode, Claude Code, Codex, …
+│ research    Semantic Scholar · OpenAlex · arXiv · Unpaywall fallback             │
+│             merge/dedupe · rate limits · retry/backoff · SQLite cache            │
+│ llm         OpenAI-compatible SSE client · providers · model catalog             │
+│             usage meters · offline mock provider                                 │
+│ agent       analyst loop · tools · compaction · system prompt builder            │
+│ github      read-only GitHub client for project context                          │
+│ mcp         MCP stdio server for external agent harnesses                        │
+│ server      HTTP API · SSE · static assets · token auth · export                 │
+│ store       SQLite: papers, cache, projects, library, notes, sessions,           │
+│             messages, documents, FTS5 search indexes                             │
+│ cite        BibTeX and RIS export                                                │
+│ cli         command-line interface                                               │
+└──────────────────┬────────────────────────────────────────┬──────────────────────┘
+                   │ OpenAI-compatible streaming APIs       │ MCP stdio / CLI
+   OpenCode Go · OpenRouter · MiMo Token Plan         OpenCode, Claude Code, Codex, …
 ```
 
-## Data locations (Linux)
+## Data locations
 
-- Config: `~/.config/rnd/config.json` (mode `0600`)
-- Data: `~/.local/share/rnd/` — `rnd.db` (SQLite, WAL), `pdfs/`, `fulltext/`
+| | Linux | macOS |
+|---|---|---|
+| Config (mode `0600`) | `~/.config/rnd/config.json` | `~/Library/Application Support/rnd/config.json` |
+| Data | `~/.local/share/rnd/` | `~/.local/share/rnd/` |
+
+The data directory holds `rnd.db` (SQLite, WAL mode), `pdfs/` and `fulltext/`.
+`XDG_DATA_HOME` is respected on both systems, and `XDG_CONFIG_HOME` on Linux.
 
 `RND_CONFIG_DIR`, `RND_DATA_DIR`, `RND_CONFIG` and `RND_DB` override these paths.
 
@@ -36,21 +44,20 @@
 
 The server binds to `127.0.0.1` by default. `/api/*` requires a per-run bearer
 token (or `?token=` for SSE) unless `--no-auth` is passed. Requests with an
-unrecognised `Host` or foreign `Origin` are rejected.
+unrecognized `Host` or foreign `Origin` are rejected.
 
-Default secret-free HTTP API surface:
+Responses never contain raw API keys.
 
-`GET /api/health`, `GET|PUT /api/config`, `GET /api/providers`, `GET /api/models`,
-`GET /api/usage`, `GET|POST /api/projects`, `PATCH|DELETE /api/projects/{id}`,
-`GET /api/projects/{id}/git`, `GET /api/research/{search,paper,citations,references,recommend}`,
-`POST /api/research/fulltext`, `GET|POST|PATCH|DELETE /api/projects/{id}/library`
-(`?q=` runs full-text library search), `POST /api/projects/{id}/library/notes`,
-`GET /api/projects/{id}/documents` (`?q=` runs full-text document search with
-snippets), `GET|DELETE /api/documents/{id}`, `GET /api/documents/{id}/versions[/{n}]`,
-`POST /api/documents/{id}/versions/{n}/restore`, `POST /api/documents/{id}/export`,
-`GET /api/documents/{id}/download`, `GET|POST /api/projects/{id}/sessions`,
-`GET|PATCH|DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/{prompt,interrupt}`,
-`GET /api/events` (SSE).
+| Area | Endpoints |
+|---|---|
+| Status and settings | `GET /api/health`, `GET\|PUT /api/config`, `GET /api/providers`, `GET /api/models`, `GET /api/usage` |
+| Projects | `GET\|POST /api/projects`, `PATCH\|DELETE /api/projects/{id}`, `GET /api/projects/{id}/git` |
+| Research | `GET /api/research/{search,paper,citations,references,recommend}`, `POST /api/research/fulltext` |
+| Library | `GET\|POST\|PATCH\|DELETE /api/projects/{id}/library` (`?q=` searches full text), `GET /api/projects/{id}/library/export`, `POST /api/projects/{id}/library/notes` |
+| Documents | `GET /api/projects/{id}/documents` (`?q=` searches full text), `GET\|DELETE /api/documents/{id}`, `GET /api/documents/{id}/download`, `POST /api/documents/{id}/export` |
+| Document versions | `GET /api/documents/{id}/versions`, `GET /api/documents/{id}/versions/{n}`, `POST /api/documents/{id}/versions/{n}/restore` |
+| Sessions | `GET\|POST /api/projects/{id}/sessions`, `GET\|PATCH\|DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/{prompt,interrupt}` |
+| Events | `GET /api/events` (SSE) |
 
 ## Web security headers
 

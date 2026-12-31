@@ -2,13 +2,13 @@
 
 ## Supported Versions
 
-`rnd` is in early development (v0.1). Security fixes are provided for the latest
-release and the `main` branch.
+`rnd` is in early development. Security fixes are provided for the latest release
+and the `main` branch; please upgrade before reporting an issue.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.1.x   | :white_check_mark: |
-| < 0.1   | :x:                |
+| 0.3.x   | :white_check_mark: |
+| < 0.3   | :x:                |
 
 ## Reporting a Vulnerability
 

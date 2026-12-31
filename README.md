@@ -11,7 +11,7 @@
 projects. It combines three things that normally live in separate tools:
 
 1. **A free scholarly research layer** — Semantic Scholar, OpenAlex and arXiv
-   behind one normalised, cached, rate-limited service.
+   behind one normalized, cached, rate-limited service.
 2. **A CLI + MCP server for coding agents** — external harnesses (OpenCode,
    Claude Code, Codex, Goose, Cline, …) can search papers, follow citations,
    read open-access full text and record findings in a project research library.
@@ -48,6 +48,10 @@ cd rnd_0.3.2_linux_amd64
 Optional tools improve the experience: `pdftotext` (poppler-utils) for PDF full
 text, `rg` (ripgrep) for faster project search, and `git` for repository
 metadata. `rnd doctor` checks your setup.
+
+To upgrade, run `rnd backup` first (available since v0.2.0), then replace the
+binary. Restart any coding agents that use `rnd mcp` so they pick up the new
+version. `CHANGELOG.md` lists what changed in each release.
 
 ### Build from source
 
@@ -140,7 +144,7 @@ Please report security issues privately — see [SECURITY.md](SECURITY.md).
 
 ## Related projects
 
-Most individual components already exist as open source projects:
+Several open source projects cover parts of this workflow:
 
 - **Research CLI/MCP for agents:** [openags/paper-search-mcp](https://github.com/openags/paper-search-mcp)
   (MCP + CLI + skill, 20+ sources), [MCPServings/paper-mcp](https://github.com/MCPServings/paper-mcp)
@@ -151,11 +155,10 @@ Most individual components already exist as open source projects:
   [Kilo Code](https://github.com/Kilo-Org/kilocode), [OpenHands](https://github.com/OpenHands/OpenHands).
 - **Research notebook GUIs:** Open Notebook, SurfSense, Zotero.
 
-`rnd` is not a coding agent. It exists for the combined workflow those tools do
-not ship as one app: project-scoped research library + notes shared between a
-CLI/MCP layer and a GUI analyst, direct OpenCode Go / OpenRouter / MiMo Token
-Plan support with quota meters, and deliverables-only document authoring with
-no code-editing capability.
+`rnd` is not a coding agent. It combines a per-project research library, shared
+between the CLI, the MCP server and the GUI analyst, with direct support for
+OpenCode Go, OpenRouter and MiMo Token Plan. The analyst writes documents only
+and cannot edit code.
 
 ## License and disclaimer
 

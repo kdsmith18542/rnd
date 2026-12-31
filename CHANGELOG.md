@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Improved contrast in the web UI: secondary text and primary buttons now meet
+  WCAG AA (4.5:1), keyboard focus is clearly outlined, and animations respect the
+  system's reduced-motion setting.
+- Updated the documentation: supported versions, macOS data locations, HTTP API
+  reference, release steps and Claude Code registration.
+
+### Fixed
+
+- The Analyst message box no longer collapses when the tab is first opened.
+- Document titles use the full header width instead of being squeezed beside the
+  action buttons.
+
 ## [0.3.2] - 2026-12-31
 
 ### Security
@@ -28,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `project_issues` reads further pages when pull requests crowd out issues, and
   says so when older issues may be missing.
 - A project whose stored repo URL is not on GitHub now falls back to its current
-  `origin`, and `ssh.github.com` and mixed-case SSH remotes are recognised.
+  `origin`, and `ssh.github.com` and mixed-case SSH remotes are recognized.
 - GitHub rate-limit errors cover HTTP 429 and secondary limits, and show the
   reset time in a readable form.
 - Startup no longer waits for the `gh` CLI; the token is looked up on first use.

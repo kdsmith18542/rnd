@@ -1,6 +1,6 @@
 # Support
 
-Thanks for using `rnd`! Here is where to go for help.
+Where to get help with `rnd`.
 
 - **Documentation:** start with the [README](README.md), then the guides in
   [`docs/`](docs/).
@@ -11,8 +11,8 @@ Thanks for using `rnd`! Here is where to go for help.
   describe the problem you are trying to solve.
 - **Security vulnerabilities:** do **not** open a public issue. Follow
   [SECURITY.md](SECURITY.md) and report privately via GitHub Security Advisories.
-- **Questions and ideas:** use GitHub Discussions if enabled, or open a
-  documentation issue.
+- **Questions and documentation problems:** open an issue using the feature
+  request template and choose the "Packaging / docs" area.
 
 `rnd` is maintained on a best-effort basis; there is no guaranteed response time
 for general support. Security reports are acknowledged as described in

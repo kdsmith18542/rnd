@@ -6,10 +6,10 @@
 | **OpenAlex** | optional free key, recommended | broad open metadata, abstract reconstruction, OA PDF links, citations/related works fallbacks. OpenAlex retired the `mailto` polite pool in February 2026; without a [free key](https://openalex.org/settings/api) only a small daily budget is available |
 | **arXiv** | none | freshest preprints, PDFs |
 
-## Search and caching behaviour
+## Search and caching behavior
 
 Search merges and de-duplicates results by DOI / arXiv ID / S2 ID / OpenAlex ID
-/ normalised title, re-ranks them with weighted reciprocal-rank scores and warns
+/ normalized title, re-ranks them with weighted reciprocal-rank scores and warns
 (without failing) when one source is unavailable.
 
 Responses are cached in SQLite (`search` 24 h, papers 7 d, citation lists 72 h);
@@ -40,9 +40,8 @@ link does not yield a PDF), stores it under `~/.local/share/rnd/`, extracts text
 with `pdftotext` and can return the passages that best match a query.
 
 Extracted text is saved in SQLite and indexed into the library FTS5 search, so
-`rnd library search` / the GUI library search can
-match passages in full text (not just titles, abstracts, notes and tags) and
-show a matching excerpt. `research_fulltext` query results include 1-based PDF
+`rnd library search` and the GUI library search match passages in the full text
+as well as titles, abstracts, notes and tags, and show a matching excerpt. `research_fulltext` query results include 1-based PDF
 page numbers, which lets the analyst cite `(Author et al., Year, p. N)`.
 
 `rnd doctor` reports whether `pdftotext` is installed; install `poppler-utils`
