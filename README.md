@@ -40,8 +40,8 @@ Download the latest Linux or macOS binary (`amd64` or `arm64`) from
 [GitHub Releases](https://github.com/kdsmith18542/rnd/releases), then run it:
 
 ```bash
-tar -xzf rnd_0.3.2_linux_amd64.tar.gz   # choose your OS/arch
-cd rnd_0.3.2_linux_amd64
+tar -xzf rnd_0.3.3_linux_amd64.tar.gz   # choose your OS/arch
+cd rnd_0.3.3_linux_amd64
 ./rnd gui
 ```
 

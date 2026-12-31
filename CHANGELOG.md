@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-31
+
 ### Changed
 
 - Improved contrast in the web UI: secondary text and primary buttons now meet
