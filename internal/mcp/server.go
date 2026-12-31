@@ -361,21 +361,21 @@ func libraryEntry(it *model.LibraryItem) map[string]any {
 	return m
 }
 
+// projectFor finds the project for a tool call without registering it. Tools
+// that write must pass the result to Store.RegisterProject first.
 func (s *Server) projectFor(ref string) (*model.Project, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
-		if s.DefaultProject != nil {
+		if s.DefaultProject == nil {
+			return nil, errors.New("no project specified and no default project")
+		}
+		if s.DefaultProject.ID != "" {
 			return s.DefaultProject, nil
 		}
-		return nil, errors.New("no project specified and no default project")
+		// Not registered at startup; it may have been since.
+		ref = s.DefaultProject.Path
 	}
-	if pr, err := s.Store.GetProject(ref); err == nil {
-		return pr, nil
-	}
-	if pr, err := s.Store.GetProjectByPath(ref); err == nil {
-		return pr, nil
-	}
-	pr, err := s.Store.EnsureProject(ref)
+	pr, err := s.Store.LookupProject(ref)
 	if err != nil {
 		return nil, fmt.Errorf("project %q: %w", ref, err)
 	}
@@ -655,6 +655,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err != nil {
 			return "", err
 		}
+		if pr, err = s.Store.RegisterProject(pr); err != nil {
+			return "", err
+		}
 		if err := s.Store.AddToLibrary(pr.ID, p.ID, status, strings.Join(a.Tags, ",")); err != nil {
 			return "", err
 		}
@@ -788,6 +791,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		p, err := s.Research.GetPaper(ctx, a.PaperID, false)
 		if err != nil {
+			return "", err
+		}
+		if pr, err = s.Store.RegisterProject(pr); err != nil {
 			return "", err
 		}
 		if err := s.Store.AddToLibrary(pr.ID, p.ID, "", ""); err != nil {

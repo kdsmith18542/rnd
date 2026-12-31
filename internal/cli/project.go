@@ -124,7 +124,7 @@ func newLibraryCmd() *cobra.Command {
 				return fmt.Errorf("invalid status %q (valid: inbox, reading, used, cited, discarded)", statusFilter)
 			}
 			return withRuntime(func(rt *Runtime) error {
-				pr, err := resolveProject(rt, projectRef)
+				pr, err := readProject(cmd, rt, projectRef)
 				if err != nil {
 					return err
 				}
@@ -197,7 +197,7 @@ func newLibraryCmd() *cobra.Command {
 				return fmt.Errorf("invalid status %q (valid: inbox, reading, used, cited, discarded)", addStatus)
 			}
 			return withRuntime(func(rt *Runtime) error {
-				pr, err := resolveProject(rt, addProject)
+				pr, err := lookupProject(rt, addProject)
 				if err != nil {
 					return err
 				}
@@ -205,6 +205,9 @@ func newLibraryCmd() *cobra.Command {
 				defer cancel()
 				p, err := rt.Research.GetPaper(ctx, args[0], false)
 				if err != nil {
+					return err
+				}
+				if pr, err = rt.Store.RegisterProject(pr); err != nil {
 					return err
 				}
 				if err := rt.Store.AddToLibrary(pr.ID, p.ID, status, addTags); err != nil {
@@ -245,7 +248,7 @@ func newLibraryCmd() *cobra.Command {
 		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withRuntime(func(rt *Runtime) error {
-				pr, err := resolveProject(rt, noteProject)
+				pr, err := lookupProject(rt, noteProject)
 				if err != nil {
 					return err
 				}
@@ -253,6 +256,9 @@ func newLibraryCmd() *cobra.Command {
 				defer cancel()
 				p, err := rt.Research.GetPaper(ctx, args[0], false)
 				if err != nil {
+					return err
+				}
+				if pr, err = rt.Store.RegisterProject(pr); err != nil {
 					return err
 				}
 				if err := rt.Store.AddToLibrary(pr.ID, p.ID, "", ""); err != nil {
@@ -278,9 +284,12 @@ func newLibraryCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withRuntime(func(rt *Runtime) error {
-				pr, err := resolveProject(rt, removeProject)
+				pr, err := lookupProject(rt, removeProject)
 				if err != nil {
 					return err
+				}
+				if pr.ID == "" {
+					return fmt.Errorf("%s is not an rnd project", pr.Path)
 				}
 				if err := rt.Store.RemoveFromLibrary(pr.ID, args[0]); err != nil {
 					return err
@@ -323,7 +332,7 @@ func newLibraryCmd() *cobra.Command {
 				fetchLimit = 100
 			}
 			return withRuntime(func(rt *Runtime) error {
-				pr, err := resolveProject(rt, searchProject)
+				pr, err := readProject(cmd, rt, searchProject)
 				if err != nil {
 					return err
 				}
@@ -398,7 +407,7 @@ func newLibraryCmd() *cobra.Command {
 			}
 			tag := strings.ToLower(strings.TrimSpace(exportTag))
 			return withRuntime(func(rt *Runtime) error {
-				pr, err := resolveProject(rt, exportProject)
+				pr, err := readProject(cmd, rt, exportProject)
 				if err != nil {
 					return err
 				}

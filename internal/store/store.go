@@ -621,17 +621,26 @@ func canonicalPath(p string) string {
 	return abs
 }
 
-func (s *Store) CreateProject(path, name string) (*model.Project, error) {
+// projectDir canonicalises a project path and checks that it is a directory.
+func projectDir(path string) (string, error) {
 	abs := canonicalPath(path)
 	if abs == "" {
-		return nil, errors.New("project path is required")
+		return "", errors.New("project path is required")
 	}
 	st, err := os.Stat(abs)
 	if err != nil {
-		return nil, fmt.Errorf("project path: %w", err)
+		return "", fmt.Errorf("project path: %w", err)
 	}
 	if !st.IsDir() {
-		return nil, fmt.Errorf("project path is not a directory: %s", abs)
+		return "", fmt.Errorf("project path is not a directory: %s", abs)
+	}
+	return abs, nil
+}
+
+func (s *Store) CreateProject(path, name string) (*model.Project, error) {
+	abs, err := projectDir(path)
+	if err != nil {
+		return nil, err
 	}
 	if name = strings.TrimSpace(name); name == "" {
 		name = filepath.Base(abs)
@@ -659,6 +668,34 @@ func (s *Store) EnsureProject(path string) (*model.Project, error) {
 		return pr, nil
 	}
 	return s.CreateProject(abs, "")
+}
+
+// LookupProject finds a project by ID or path without registering anything.
+// For a folder that is not a project yet it returns an unsaved project with an
+// empty ID, which matches no library papers or documents.
+func (s *Store) LookupProject(ref string) (*model.Project, error) {
+	ref = strings.TrimSpace(ref)
+	pr, err := s.GetProject(ref)
+	if errors.Is(err, ErrNotFound) {
+		pr, err = s.GetProjectByPath(ref)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return pr, err
+	}
+	abs, err := projectDir(ref)
+	if err != nil {
+		return nil, err
+	}
+	return &model.Project{Name: filepath.Base(abs), Path: abs}, nil
+}
+
+// RegisterProject saves a project returned unsaved by LookupProject. Call it
+// just before writing; projects that are already saved are returned unchanged.
+func (s *Store) RegisterProject(pr *model.Project) (*model.Project, error) {
+	if pr.ID != "" {
+		return pr, nil
+	}
+	return s.EnsureProject(pr.Path)
 }
 
 // CanonicalProjectPath exposes path normalisation for callers.

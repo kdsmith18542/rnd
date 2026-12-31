@@ -34,7 +34,7 @@ func newDocumentCmd() *cobra.Command {
 				return err
 			}
 			return withRuntime(func(rt *Runtime) error {
-				pr, err := resolveProject(rt, listProject)
+				pr, err := readProject(cmd, rt, listProject)
 				if err != nil {
 					return err
 				}
@@ -358,7 +358,7 @@ func newDocumentCmd() *cobra.Command {
 				fetchLimit = 50
 			}
 			return withRuntime(func(rt *Runtime) error {
-				pr, err := resolveProject(rt, searchProject)
+				pr, err := readProject(cmd, rt, searchProject)
 				if err != nil {
 					return err
 				}

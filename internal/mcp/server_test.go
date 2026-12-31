@@ -381,3 +381,59 @@ func TestServeStopsOnCancelWhileIdle(t *testing.T) {
 		t.Fatal("Serve kept blocking on stdin after cancellation")
 	}
 }
+
+func TestOnlyWritingToolsRegisterProjects(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	if _, err := st.SavePaper(&model.Paper{Title: "Saved Paper", ArxivID: "2401.30001", Abstract: "Text."}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	unsaved, err := st.LookupProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.DefaultProject = unsaved
+	count := func() int {
+		t.Helper()
+		prs, err := st.ListProjects()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(prs)
+	}
+	before := count()
+	call := func(name string, args map[string]any) (string, error) {
+		t.Helper()
+		raw, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv.callTool(context.Background(), name, raw)
+	}
+
+	other := t.TempDir()
+	for _, tool := range []string{"list_library", "search_library", "list_documents", "search_documents"} {
+		for _, project := range []string{"", other} {
+			out, err := call(tool, map[string]any{"query": "paper", "project": project})
+			if err != nil || !strings.Contains(out, `"count":0`) {
+				t.Errorf("%s project=%q = %s, %v", tool, project, out, err)
+			}
+		}
+	}
+	if n := count(); n != before {
+		t.Fatalf("reading registered %d projects", n-before)
+	}
+
+	for _, tool := range []string{"save_to_library", "add_library_note"} {
+		if out, err := call(tool, map[string]any{"paper_id": "arxiv:2401.30001", "note": "n"}); err != nil {
+			t.Fatalf("%s = %s, %v", tool, out, err)
+		}
+	}
+	if n := count(); n != before+1 {
+		t.Fatalf("writing registered %d projects, want 1", n-before)
+	}
+	// The default project is found again once it has been registered.
+	if out, err := call("list_library", map[string]any{}); err != nil || !strings.Contains(out, `"count":1`) {
+		t.Fatalf("list_library after save = %s, %v", out, err)
+	}
+}

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Commands and MCP tools that only read (`library list`/`search`/`export`,
+  `doc list`/`search`), and starting `rnd mcp`, no longer register the folder as
+  a project. It is registered when something is first saved to it.
+- `library remove` reports an error for a folder that is not a project.
+
 ## [0.3.3] - 2026-12-31
 
 ### Changed

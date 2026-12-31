@@ -103,7 +103,9 @@ func splitCSV(s string) []string {
 	return out
 }
 
-func resolveProject(rt *Runtime, ref string) (*model.Project, error) {
+// lookupProject finds the selected project without registering anything; a
+// folder that is not a project yet comes back with an empty ID.
+func lookupProject(rt *Runtime, ref string) (*model.Project, error) {
 	// Precedence: --project flag, RND_PROJECT env, configured default project,
 	// then the current directory.
 	ref = strings.TrimSpace(ref)
@@ -120,15 +122,29 @@ func resolveProject(rt *Runtime, ref string) (*model.Project, error) {
 		if err != nil {
 			return nil, err
 		}
-		return rt.Store.EnsureProject(wd)
+		ref = wd
 	}
-	if pr, err := rt.Store.GetProject(ref); err == nil {
-		return pr, nil
+	return rt.Store.LookupProject(ref)
+}
+
+// readProject is lookupProject for commands that only read: it says on stderr
+// when the folder is not a project, so an empty result is not misleading.
+func readProject(cmd *cobra.Command, rt *Runtime, ref string) (*model.Project, error) {
+	pr, err := lookupProject(rt, ref)
+	if err == nil && pr.ID == "" {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s is not an rnd project yet. It is added when you first save to it, or with: rnd project add <path>\n", pr.Path)
 	}
-	if pr, err := rt.Store.GetProjectByPath(ref); err == nil {
-		return pr, nil
+	return pr, err
+}
+
+// resolveProject finds the selected project for commands that write,
+// registering the folder if needed.
+func resolveProject(rt *Runtime, ref string) (*model.Project, error) {
+	pr, err := lookupProject(rt, ref)
+	if err != nil {
+		return nil, err
 	}
-	return rt.Store.EnsureProject(ref)
+	return rt.Store.RegisterProject(pr)
 }
 
 // NewRootCmd builds the rnd command tree.

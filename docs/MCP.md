@@ -18,7 +18,8 @@ After upgrading `rnd`, restart the harness so it launches the new version.
 
 The default project for library and document tools is the directory the server
 is started in; pass `--project` to pin one, and include `"project"` in a tool
-call to override it.
+call to override it. Starting the server or reading does not register a folder
+as a project; the first `save_to_library` or `add_library_note` call does.
 
 ## Harnesses that shell out
 
