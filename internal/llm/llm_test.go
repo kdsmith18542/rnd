@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kdsmith18542/rnd/internal/config"
 	"github.com/kdsmith18542/rnd/internal/model"
@@ -318,5 +320,63 @@ func TestTruncatedStreamIsAnError(t *testing.T) {
 		if res, err := parseSSEStream("p", strings.NewReader(chunk+end), ChatHandler{}); err != nil || res.Content != "half an ans" {
 			t.Fatalf("end %q: %+v, %v", end, res, err)
 		}
+	}
+}
+
+func TestChatGivesUpWhenTheProviderGoesSilent(t *testing.T) {
+	const limit = 150 * time.Millisecond
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		send := func(s string) { fmt.Fprint(w, s); w.(http.Flusher).Flush() }
+		switch {
+		case strings.Contains(string(raw), "no-answer"):
+		case strings.Contains(string(raw), "stops-midway"):
+			w.Header().Set("Content-Type", "text/event-stream")
+			send("data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n")
+		case strings.Contains(string(raw), "silent-error"):
+			w.WriteHeader(http.StatusTooManyRequests)
+			send("{")
+		case strings.Contains(string(raw), "silent-json"):
+			w.Header().Set("Content-Type", "application/json")
+			send("{")
+		default: // slow, but never silent for long
+			w.Header().Set("Content-Type", "text/event-stream")
+			for range 8 {
+				time.Sleep(limit / 3)
+				send(": working\n\n")
+			}
+			send("data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	cfg := testConfig(t, func(c *config.Config) { c.OpenRouterAPIKey = "k"; c.OpenRouterBaseURL = srv.URL })
+	p := NewRegistry(cfg).Get("openrouter").(*OpenAIProvider)
+	p.idle = limit
+	chat := func(ctx context.Context, prompt string) (*ChatResult, error) {
+		return p.Chat(ctx, ChatRequest{Model: "m", Messages: []model.Message{{Role: "user", Content: prompt}}}, ChatHandler{})
+	}
+	for _, prompt := range []string{"no-answer", "stops-midway", "silent-error", "silent-json"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := chat(ctx, prompt)
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "no data received for 150ms") || errors.Is(err, context.Canceled) {
+			t.Errorf("%s: %v", prompt, err)
+		}
+	}
+	if res, err := chat(context.Background(), "slow"); err != nil || res.Content != "done" {
+		t.Errorf("slow reply = %+v, %v", res, err)
+	}
+	// Stopping a session is still reported as that.
+	ctx, cancel := context.WithTimeout(context.Background(), limit/3)
+	defer cancel()
+	if _, err := chat(ctx, "no-answer"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("caller's own deadline: %v", err)
 	}
 }

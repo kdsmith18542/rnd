@@ -213,6 +213,10 @@ func cleanPDFText(s string) string {
 // ErrNoPDFTool means PDF text cannot be extracted on this machine.
 var ErrNoPDFTool = errors.New("pdftotext not found: install poppler-utils (e.g. `sudo apt install poppler-utils`) to extract PDF text")
 
+// pdfTextTimeout limits pdftotext, which can run forever on a damaged file. It
+// is shortened in tests.
+var pdfTextTimeout = 2 * time.Minute
+
 func extractPDFText(ctx context.Context, pdfPath, txtPath string) error {
 	bin, err := exec.LookPath("pdftotext")
 	if err != nil {
@@ -225,9 +229,18 @@ func extractPDFText(ctx context.Context, pdfPath, txtPath string) error {
 	tmp := f.Name()
 	f.Close()
 	defer os.Remove(tmp)
-	cmd := exec.CommandContext(ctx, bin, "-layout", pdfPath, tmp)
+	cctx, cancel := context.WithTimeout(ctx, pdfTextTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, bin, "-layout", pdfPath, tmp)
+	cmd.WaitDelay = 2 * time.Second // do not wait for output held open by a child process
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if cctx.Err() != nil {
+			return fmt.Errorf("pdftotext did not finish within %s", pdfTextTimeout)
+		}
 		return fmt.Errorf("pdftotext failed: %v (%s)", err, truncate(strings.TrimSpace(string(out)), 300))
 	}
 	raw, err := os.ReadFile(tmp)
@@ -252,9 +265,7 @@ func ExtractPDF(ctx context.Context, pdf []byte) (string, error) {
 	if err := os.WriteFile(in, pdf, 0o600); err != nil {
 		return "", err
 	}
-	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	if err := extractPDFText(cctx, in, out); err != nil {
+	if err := extractPDFText(ctx, in, out); err != nil {
 		return "", err
 	}
 	raw, err := os.ReadFile(out)

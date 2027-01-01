@@ -5,12 +5,15 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/kdsmith18542/rnd/internal/model"
@@ -63,16 +66,52 @@ type toolDef struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
+// maxParallelCalls limits how many research calls run at the same time.
+const maxParallelCalls = 8
+
+// researchTools only query the research sources, so they can run side by side.
+// Tools that use the project's library and documents run one at a time in the
+// order they were sent, so a call sees what the calls before it saved.
+var researchTools = map[string]bool{
+	"search_papers": true, "get_paper": true, "get_citations": true,
+	"get_references": true, "get_recommendations": true, "get_fulltext": true,
+}
+
+// conn is the state of one Serve call.
+type conn struct {
+	srv   *Server
+	ctx   context.Context
+	wg    sync.WaitGroup
+	slots chan struct{}
+	last  chan struct{} // closed when the newest project tool call is done
+
+	writeMu sync.Mutex
+	w       *bufio.Writer
+	failed  chan error // the first write error
+
+	callsMu sync.Mutex
+	calls   map[string]*call // running tool calls by request ID
+}
+
+type call struct {
+	cancel    context.CancelFunc
+	cancelled bool // by the client, which then expects no response
+}
+
 // Serve reads JSON-RPC requests from in until EOF or context cancellation and
-// writes responses to out. Nothing else is ever written to out.
+// writes responses to out. Nothing else is ever written to out. Tool calls run
+// in the background, so a slow one does not hold up other requests, and
+// responses can arrive in a different order than the requests. At EOF, running
+// calls are finished first.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
-	w := bufio.NewWriter(out)
 	// Read in a goroutine: a blocked stdin read cannot be cancelled, and without
 	// this SIGINT/SIGTERM would be ignored until the client sent another line.
 	type readResult struct {
 		line []byte
 		err  error
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	lines := make(chan readResult)
 	go func() {
 		reader := bufio.NewReaderSize(in, 64*1024)
@@ -88,44 +127,147 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			}
 		}
 	}()
+	idle := make(chan struct{})
+	close(idle)
+	c := &conn{srv: s, ctx: ctx, slots: make(chan struct{}, maxParallelCalls), last: idle,
+		w: bufio.NewWriter(out), failed: make(chan error, 1), calls: map[string]*call{}}
 	for {
-		var line []byte
-		var err error
 		select {
 		case <-ctx.Done():
+			c.wait(2 * time.Second)
 			return ctx.Err()
-		case r := <-lines:
-			line, err = r.line, r.err
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				if len(strings.TrimSpace(string(line))) > 0 {
-					if resp, ok := s.handle(ctx, line); ok {
-						_, _ = w.Write(resp)
-						_ = w.WriteByte('\n')
-						_ = w.Flush()
-					}
-				}
-				return nil
-			}
+		case err := <-c.failed:
+			cancel()
+			c.wait(2 * time.Second)
 			return err
-		}
-		trimmed := strings.TrimSpace(string(line))
-		if trimmed == "" {
-			continue
-		}
-		if resp, ok := s.handle(ctx, []byte(trimmed)); ok {
-			if _, err := w.Write(resp); err != nil {
-				return err
+		case r := <-lines:
+			if line := bytes.TrimSpace(r.line); len(line) > 0 && (r.err == nil || errors.Is(r.err, io.EOF)) {
+				c.accept(line)
 			}
-			if err := w.WriteByte('\n'); err != nil {
-				return err
+			if errors.Is(r.err, io.EOF) {
+				return c.finish()
 			}
-			if err := w.Flush(); err != nil {
-				return err
+			if r.err != nil {
+				cancel()
+				c.wait(2 * time.Second)
+				return r.err
 			}
 		}
 	}
+}
+
+// finish waits for running calls after the client has sent its last request.
+func (c *conn) finish() error {
+	done := make(chan struct{})
+	go func() { c.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-c.ctx.Done():
+		c.wait(2 * time.Second)
+		return c.ctx.Err()
+	}
+	select {
+	case err := <-c.failed:
+		return err
+	default:
+		return nil
+	}
+}
+
+// wait gives cancelled calls a moment to stop, so the caller can close the
+// database. It does not wait forever: a call can be stuck writing its response.
+func (c *conn) wait(limit time.Duration) {
+	done := make(chan struct{})
+	go func() { c.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(limit):
+	}
+}
+
+func (c *conn) write(resp []byte) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_, err := c.w.Write(append(resp, '\n'))
+	if err == nil {
+		err = c.w.Flush()
+	}
+	if err != nil {
+		select {
+		case c.failed <- err:
+		default:
+		}
+	}
+}
+
+// accept answers quick requests at once and starts tool calls.
+func (c *conn) accept(raw []byte) {
+	var req struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params struct {
+			Name      string          `json:"name"`
+			RequestID json.RawMessage `json:"requestId"`
+		} `json:"params"`
+	}
+	// A malformed message leaves req empty; handle reports the problem.
+	_ = json.Unmarshal(raw, &req)
+	switch req.Method {
+	case "notifications/cancelled":
+		c.callsMu.Lock()
+		if running := c.calls[string(req.Params.RequestID)]; running != nil {
+			running.cancelled = true
+			running.cancel()
+		}
+		c.callsMu.Unlock()
+	case "tools/call":
+		c.start(string(req.ID), researchTools[req.Params.Name], raw)
+	default:
+		if resp, ok := c.srv.handle(c.ctx, raw); ok {
+			c.write(resp)
+		}
+	}
+}
+
+func (c *conn) start(id string, parallel bool, raw []byte) {
+	ctx, cancel := context.WithCancel(c.ctx)
+	this := &call{cancel: cancel}
+	c.callsMu.Lock()
+	c.calls[id] = this
+	c.callsMu.Unlock()
+
+	var before, done chan struct{}
+	if !parallel {
+		before, done = c.last, make(chan struct{})
+		c.last = done
+	}
+	c.wg.Go(func() {
+		defer cancel()
+		if parallel {
+			select {
+			case c.slots <- struct{}{}:
+				defer func() { <-c.slots }()
+			case <-ctx.Done():
+			}
+		} else {
+			<-before
+			defer close(done)
+		}
+		var resp []byte
+		ok := false
+		if ctx.Err() == nil {
+			resp, ok = c.srv.handle(ctx, raw)
+		}
+		c.callsMu.Lock()
+		if c.calls[id] == this {
+			delete(c.calls, id)
+		}
+		cancelled := this.cancelled
+		c.callsMu.Unlock()
+		if ok && !cancelled {
+			c.write(resp)
+		}
+	})
 }
 
 func readLine(r *bufio.Reader, max int) ([]byte, error) {

@@ -100,5 +100,6 @@ arrive in the GUI over SSE.
 
 Chat completions use streaming SSE. If a provider rejects `stream_options`, the
 request is retried without it, and non-streaming JSON responses are also
-accepted. The Stop button cancels the in-flight request; an interrupted run
+accepted. A request is stopped with an error when the provider sends nothing for
+5 minutes; a slow reply that keeps arriving is not. The Stop button cancels the in-flight request; an interrupted run
 leaves the prompt in history.

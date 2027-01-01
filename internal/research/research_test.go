@@ -719,3 +719,25 @@ func TestPageExcerpts(t *testing.T) {
 		t.Errorf("cross-page merge = %+v", ex)
 	}
 }
+
+func TestPDFTextHasATimeLimit(t *testing.T) {
+	bin := t.TempDir()
+	// The child process keeps the output open after the script is stopped.
+	if err := os.WriteFile(filepath.Join(bin, "pdftotext"), []byte("#!/bin/sh\nsleep 30 &\nwait\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	defer func(d time.Duration) { pdfTextTimeout = d }(pdfTextTimeout)
+	pdfTextTimeout = 100 * time.Millisecond
+
+	start := time.Now()
+	err := extractPDFText(context.Background(), "in.pdf", filepath.Join(t.TempDir(), "out.txt"))
+	if err == nil || !strings.Contains(err.Error(), "did not finish within") || time.Since(start) > 10*time.Second {
+		t.Fatalf("err = %v after %s", err, time.Since(start))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := extractPDFText(ctx, "in.pdf", filepath.Join(t.TempDir(), "out.txt")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: %v", err)
+	}
+}

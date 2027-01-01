@@ -52,6 +52,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In long sessions the analyst always receives your latest message word for word,
   and keeps the results of the tool calls it is working on. Results too large for
   the model's context are shortened with a note instead of being left out.
+- A session no longer hangs when a model provider stops sending: the request ends with
+  an error after 5 minutes without data. Extracting text from one PDF is limited to
+  two minutes everywhere.
+- `rnd mcp` runs research calls side by side and honours cancellations, so one slow
+  paper no longer blocks a coding agent's other requests. Responses can arrive in a
+  different order than the requests; clients match them by ID.
 
 ## [0.3.4] - 2026-12-31
 

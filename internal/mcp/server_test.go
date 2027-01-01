@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -98,14 +100,20 @@ func TestServeProtocol(t *testing.T) {
 	if len(lines) != 9 {
 		t.Fatalf("got %d response lines (notification must not get one):\n%s", len(lines), out.String())
 	}
-	resps := make([]rpcResp, len(lines))
+	resps := make([]rpcResp, len(lines)) // in request order; they can arrive in another
 	for i, l := range lines {
-		if err := json.Unmarshal([]byte(l), &resps[i]); err != nil {
+		var r rpcResp
+		if err := json.Unmarshal([]byte(l), &r); err != nil {
 			t.Fatalf("line %d is not JSON: %v (%q)", i, err, l)
 		}
-		if resps[i].JSONRPC != "2.0" {
-			t.Errorf("line %d jsonrpc = %q", i, resps[i].JSONRPC)
+		if r.JSONRPC != "2.0" {
+			t.Errorf("line %d jsonrpc = %q", i, r.JSONRPC)
 		}
+		id, err := strconv.Atoi(string(r.ID))
+		if err != nil || id < 1 || id > len(lines) || resps[id-1].ID != nil {
+			t.Fatalf("line %d has a wrong or repeated id: %s", i, l)
+		}
+		resps[id-1] = r
 	}
 
 	// initialize
@@ -462,5 +470,94 @@ func TestOnlyWritingToolsRegisterProjects(t *testing.T) {
 	// The default project is found again once it has been registered.
 	if out, err := call("list_library", map[string]any{}); err != nil || !strings.Contains(out, `"count":1`) {
 		t.Fatalf("list_library after save = %s, %v", out, err)
+	}
+}
+
+// A slow research call must not hold up other requests, and must stop when the
+// client cancels it.
+func TestSlowCallDoesNotBlockAndCanBeCancelled(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	started, aborted := make(chan struct{}), make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		close(aborted)
+	}))
+	defer slow.Close()
+	srv.Research.ArxivBaseURL = slow.URL
+	srv.Research.DisableRateLimit = true
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(context.Background(), inR, outW); outW.Close() }()
+	lines := make(chan string)
+	go func() {
+		sc := bufio.NewScanner(outR)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	within := func(what string, ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+	next := func(wantID string) {
+		t.Helper()
+		select {
+		case l := <-lines:
+			if !strings.Contains(l, `"id":`+wantID+`,`) {
+				t.Fatalf("got %s, want response %s", l, wantID)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no response %s", wantID)
+		}
+	}
+
+	fmt.Fprintln(inW, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_papers","arguments":{"query":"slow","sources":["arxiv"]}}}`)
+	within("the slow call", started)
+	fmt.Fprintln(inW, `{"jsonrpc":"2.0","id":2,"method":"ping"}`)
+	next("2")
+	fmt.Fprintln(inW, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_library","arguments":{}}}`)
+	next("3")
+	fmt.Fprintln(inW, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,"reason":"user"}}`)
+	within("the cancelled call to stop", aborted)
+	fmt.Fprintln(inW, `{"jsonrpc":"2.0","id":4,"method":"ping"}`)
+	next("4")
+	inW.Close()
+	select {
+	case l, ok := <-lines:
+		if ok {
+			t.Fatalf("a cancelled call was answered: %s", l)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not end")
+	}
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServeStopsWhenOutputFails(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	inR, inW := io.Pipe()
+	defer inW.Close()
+	outR, outW := io.Pipe()
+	outR.Close()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(context.Background(), inR, outW) }()
+	fmt.Fprintln(inW, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	select {
+	case err := <-done:
+		if !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve kept running")
 	}
 }
