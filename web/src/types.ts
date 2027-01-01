@@ -167,6 +167,23 @@ export interface DocumentVersion {
   saved_at: string;
 }
 
+export interface CitedPaper {
+  ref: string;
+  status: 'saved' | 'not_saved' | 'unknown';
+  lines: number[];
+  paper_id?: string;
+  title?: string;
+  author_year?: string;
+  differences?: { line: number; field: string; written: string; recorded: string }[];
+}
+
+export interface CitationReport {
+  papers: CitedPaper[];
+  unmatched: { text: string; lines: number[] }[];
+  matched: number;
+  summary: { papers: number; saved: number; not_saved: number; unknown: number; differs: number; unmatched: number };
+}
+
 export interface ModelInfo {
   ref: string;
   provider: string;

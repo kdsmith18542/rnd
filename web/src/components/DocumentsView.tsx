@@ -9,6 +9,7 @@ import {
   FolderDown,
   History,
   Loader2,
+  Quote,
   RefreshCw,
   RotateCcw,
   Search,
@@ -16,9 +17,10 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, api, apiURL, errorMessage } from '../api';
-import type { DocumentFull, DocumentSummary, DocumentVersion, Project } from '../types';
+import type { CitationReport, DocumentFull, DocumentSummary, DocumentVersion, LibraryItem, Project } from '../types';
+import CitationsPanel from './CitationsPanel';
 import Markdown from './Markdown';
-import { KIND_LABEL, fmtBytes, timeAgo } from '../utils';
+import { KIND_LABEL, citationIssues, fmtBytes, timeAgo } from '../utils';
 
 interface Props {
   project: Project;
@@ -50,6 +52,8 @@ export default function DocumentsView({ project, version, onToast }: Props) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [viewing, setViewing] = useState<DocumentVersion | null>(null);
   const [restoring, setRestoring] = useState(false);
+  const [citations, setCitations] = useState<CitationReport | null>(null);
+  const [citationsOpen, setCitationsOpen] = useState(false);
 
   const loadDocs = useCallback(async () => {
     setLoading(true);
@@ -133,6 +137,8 @@ export default function DocumentsView({ project, version, onToast }: Props) {
     setVersions([]);
     setHistoryOpen(false);
     setViewing(null);
+    setCitations(null);
+    setCitationsOpen(false);
     if (!selectedId) {
       setDoc(null);
       setDocErr('');
@@ -164,6 +170,33 @@ export default function DocumentsView({ project, version, onToast }: Props) {
       cancelled = true;
     };
   }, [selectedId]);
+
+  const checkCitations = useCallback(async (id: string) => {
+    const res = await api<{ citations: CitationReport }>(`/api/documents/${id}/citations`);
+    if (selectedRef.current === id) setCitations(res.citations);
+  }, []);
+
+  // The check is local. If it fails, the document can still be read.
+  useEffect(() => {
+    if (doc) void checkCitations(doc.id).catch(() => undefined);
+  }, [doc, checkCitations]);
+
+  function toggleCitations() {
+    setCitationsOpen((v) => !v);
+    // The library may have changed since the document was opened.
+    if (doc && !citationsOpen) void checkCitations(doc.id).catch((e) => onToast(errorMessage(e), 'error'));
+  }
+
+  async function saveCited(ref: string) {
+    if (!doc) return;
+    try {
+      const res = await api<{ item: LibraryItem }>(`/api/projects/${project.id}/library`, { method: 'POST', body: { ref } });
+      onToast(`Saved “${res.item.paper.title}” to the library`, 'success');
+      await checkCitations(doc.id);
+    } catch (e) {
+      onToast(errorMessage(e), 'error');
+    }
+  }
 
   async function viewVersion(v: DocumentVersion) {
     try {
@@ -245,6 +278,8 @@ export default function DocumentsView({ project, version, onToast }: Props) {
     }
   }
 
+  const hasCitations = !!citations && citations.summary.papers + citations.matched + citations.unmatched.length > 0;
+  const issues = citations ? citationIssues(citations) : 0;
   const filterText = filter.trim();
   const searchingActive = filterText !== '';
   const listBase = searchingActive ? searchDocs : docs;
@@ -386,6 +421,16 @@ export default function DocumentsView({ project, version, onToast }: Props) {
                     <History size={14} /> History ({versions.length})
                   </button>
                 ) : null}
+                {hasCitations && !viewing ? (
+                  <button
+                    className={`btn btn-sm ${issues > 0 ? 'btn-attention' : ''}`}
+                    onClick={toggleCitations}
+                    aria-expanded={citationsOpen}
+                    title={issues > 0 ? `${issues} citation${issues === 1 ? '' : 's'} need${issues === 1 ? 's' : ''} attention` : 'Show the citation check'}
+                  >
+                    {issues > 0 ? <AlertTriangle size={14} /> : <Quote size={14} />} Citations{issues > 0 ? ` (${issues})` : ''}
+                  </button>
+                ) : null}
                 <button className="btn btn-primary btn-sm" onClick={() => void exportDoc()} disabled={exporting} title="Write the Markdown file into <project>/rnd-docs/">
                   {exporting ? <Loader2 size={14} className="spin" /> : <FolderDown size={14} />} Export to project
                 </button>
@@ -426,6 +471,7 @@ export default function DocumentsView({ project, version, onToast }: Props) {
                 </button>
               </div>
             ) : null}
+            {citationsOpen && hasCitations && citations && !viewing ? <CitationsPanel report={citations} onSave={saveCited} /> : null}
             {exportedPath ? (
               <div className="export-note"><Check size={14} /> Exported to <span className="mono">{exportedPath}</span></div>
             ) : null}

@@ -386,7 +386,7 @@ func TestProjectToolsAreReadOnlyAndConfined(t *testing.T) {
 			t.Errorf("toolbox must not contain coding tool %q", forbidden)
 		}
 	}
-	wantTools := []string{"research_search", "research_paper", "research_citations", "research_references", "research_recommend", "research_fulltext", "library_save", "library_list", "library_search", "library_note", "project_files", "project_read", "project_search", "project_repo", "project_issues", "project_pull_requests", "write_document", "read_document", "list_documents", "search_documents"}
+	wantTools := []string{"research_search", "research_paper", "research_citations", "research_references", "research_recommend", "research_fulltext", "library_save", "library_list", "library_search", "library_note", "project_files", "project_read", "project_search", "project_repo", "project_issues", "project_pull_requests", "write_document", "read_document", "list_documents", "search_documents", "check_citations"}
 	for _, name := range wantTools {
 		if tb.Get(name) == nil {
 			t.Errorf("missing expected tool %q", name)
@@ -1143,4 +1143,52 @@ func TestProjectSearchReportsWhatItLeavesOut(t *testing.T) {
 			t.Errorf("limited = %v", m)
 		}
 	})
+}
+
+// A document is saved whatever its citations look like, and the analyst is told
+// what to correct.
+func TestWriteDocumentReportsCitations(t *testing.T) {
+	env := newTestEnv(t)
+	id, err := env.store.SavePaper(&model.Paper{Title: "Attention Is All You Need", ArxivID: "1706.03762", Year: 2017, Authors: []model.Author{{Name: "Ashish Vaswani"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.AddToLibrary(env.project.ID, id, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	tb := NewToolbox(env.store, env.research)
+	tc := &ToolContext{Ctx: context.Background(), Project: env.project, Session: env.newSession("fake/chat")}
+	run := func(tool string, args map[string]any) map[string]any {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		res, err := tb.Get(tool).Run(tc, raw)
+		if err != nil {
+			t.Fatalf("%s: %v", tool, err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(res.Output), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	out := run("write_document", map[string]any{"title": "Review", "content": "(Smith et al., 2017, arXiv:1706.03762) and arXiv:2499.99999"})
+	report := out["citations"].(map[string]any)
+	if out["ok"] != true || report["issues"] != 2.0 || len(report["papers"].([]any)) != 2 {
+		t.Fatalf("write_document = %v", out)
+	}
+	docID := out["document_id"].(string)
+	if doc, err := env.store.GetDocument(docID); err != nil || !strings.Contains(doc.Content, "2499.99999") {
+		t.Fatalf("document = %+v, %v", doc, err)
+	}
+	if got := run("check_citations", map[string]any{"document_id": docID})["citations"].(map[string]any); got["issues"] != 2.0 {
+		t.Errorf("check_citations = %v", got)
+	}
+	out = run("write_document", map[string]any{"document_id": docID, "content": "(Vaswani et al., 2017, arXiv:1706.03762)"})
+	if got := out["citations"].(map[string]any); got["issues"] != 0.0 || got["summary"] != "1 paper: 1 in the library" {
+		t.Errorf("corrected document = %v", got)
+	}
+	if hits := env.arxivHits.Load(); hits != 0 {
+		t.Errorf("the check made %d requests", hits)
+	}
 }

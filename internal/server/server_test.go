@@ -1047,3 +1047,36 @@ func TestInspectGitDoesNotRunRepoFilters(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckCitationsEndpoint(t *testing.T) {
+	s := newTestServer(t, false)
+	pid := s.createProject()
+	paper, err := s.st.SavePaper(&model.Paper{Title: "Attention Is All You Need", ArxivID: "1706.03762", Year: 2017})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := &model.Document{ProjectID: pid, Title: "Doc", Content: "arXiv:1706.03762 and arXiv:2499.99999"}
+	if err := s.st.SaveDocument(doc); err != nil {
+		t.Fatal(err)
+	}
+	counts := func() map[string]any {
+		t.Helper()
+		code, res := s.jsonReq(http.MethodGet, "/api/documents/"+doc.ID+"/citations", nil)
+		if code != http.StatusOK {
+			t.Fatalf("citations: %d %v", code, res)
+		}
+		return res["citations"].(map[string]any)["summary"].(map[string]any)
+	}
+	if c := counts(); c["not_saved"] != 1.0 || c["unknown"] != 1.0 || c["saved"] != 0.0 {
+		t.Errorf("before saving: %v", c)
+	}
+	if err := s.st.AddToLibrary(pid, paper, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if c := counts(); c["not_saved"] != 0.0 || c["saved"] != 1.0 {
+		t.Errorf("after saving: %v", c)
+	}
+	if code, _ := s.jsonReq(http.MethodGet, "/api/documents/nope/citations", nil); code != http.StatusNotFound {
+		t.Errorf("missing document: %d", code)
+	}
+}

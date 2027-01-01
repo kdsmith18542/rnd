@@ -505,3 +505,32 @@ func TestDocUpdateKeepsHistory(t *testing.T) {
 		t.Fatalf("no duplicate note: %q", errOut)
 	}
 }
+
+func TestDocCheck(t *testing.T) {
+	setupCLIEnv(t)
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("d.md", []byte("# Review\n\nInvented (arXiv:2499.99999).\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, err := runCLI(t, "doc", "import", "d.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, id, _ := strings.Cut(out, "id: ")
+	id, _, _ = strings.Cut(id, "\n")
+	if !strings.Contains(errOut, "1 unknown to rnd") || !strings.Contains(errOut, "rnd doc check "+id) {
+		t.Errorf("import note = %q", errOut)
+	}
+	if out, _, err := runCLI(t, "doc", "check", id); err != nil || !strings.Contains(out, "arxiv:2499.99999 (line 3)") {
+		t.Errorf("check = %q, %v", out, err)
+	}
+	if out, _, err := runCLI(t, "doc", "check", id, "--json"); err != nil || !strings.Contains(out, `"status":"unknown"`) {
+		t.Errorf("check --json = %q, %v", out, err)
+	}
+	if err := os.WriteFile("d.md", []byte("# Review\n\nNo papers.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, err := runCLI(t, "doc", "update", id, "d.md"); err != nil || errOut != "" {
+		t.Errorf("update note = %q, %v", errOut, err)
+	}
+}

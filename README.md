@@ -101,7 +101,8 @@ models exercise the research tools, library and document pipeline offline.
    deliverable. The analyst calls the same research tools, saves papers and
    notes, and writes documents.
 5. **Documents tab** — read, download, copy or **Export to project** (writes
-   `<project>/rnd-docs/<filename>.md`).
+   `<project>/rnd-docs/<filename>.md`). **Citations** compares the papers a document
+   cites with your library ([citation check](docs/ANALYST.md#citation-check)).
 
 ## Security and local-first design
 
@@ -156,14 +157,17 @@ Please report security issues privately — see [SECURITY.md](SECURITY.md).
   windows).
 - Semantic Scholar citations/recommendations need a free API key for reliable
   use (OpenAlex fallbacks are used otherwise).
+- The [citation check](docs/ANALYST.md#citation-check) shows whether a cited paper is
+  known to rnd and described correctly, not whether it supports the claim it is cited
+  for.
 - MiMo Token Plan usage is shown in MiMo's console, not fetched by rnd.
 - GitHub integration is read-only: the analyst can inspect repository metadata,
   issues and pull requests via `GITHUB_TOKEN`/`GH_TOKEN` (or `gh auth`), and
   cite issue/PR links. Linking documents to issues/PRs is not implemented yet.
 - Possible later work: bibliography insertion into documents, Zotero import,
-  PDF annotation, in-GUI document editing, citation verification, additional
-  sources (PubMed/Europe PMC, Crossref, DBLP, Hugging Face), multi-user/remote
-  mode.
+  PDF annotation, in-GUI document editing, checking claims against the papers they
+  cite, additional sources (PubMed/Europe PMC, Crossref, DBLP, Hugging Face),
+  multi-user/remote mode.
 
 ## Related projects
 

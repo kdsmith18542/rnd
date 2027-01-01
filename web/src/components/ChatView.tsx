@@ -75,6 +75,8 @@ function summarizeCall(name: string, args: any): string {
       return args.document_id ? `Update document ${s('title') || ''}`.trim() : `Write document: ${s('title')}`;
     case 'read_document':
       return `Read document ${s('document_id')}`;
+    case 'check_citations':
+      return 'Check citations';
     case 'list_documents':
       return 'List documents';
     default:

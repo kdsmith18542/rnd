@@ -65,7 +65,7 @@ the project. Send `{"overwrite": true}` to replace it.
 | Projects | `GET\|POST /api/projects`, `PATCH\|DELETE /api/projects/{id}`, `GET /api/projects/{id}/git` |
 | Research | `GET /api/research/{search,paper,citations,references,recommend}`, `POST /api/research/fulltext` |
 | Library | `GET\|POST\|PATCH\|DELETE /api/projects/{id}/library` (`?q=` searches full text), `GET /api/projects/{id}/library/export`, `POST /api/projects/{id}/library/notes` |
-| Documents | `GET /api/projects/{id}/documents` (`?q=` searches full text), `GET\|DELETE /api/documents/{id}`, `GET /api/documents/{id}/download`, `POST /api/documents/{id}/export` |
+| Documents | `GET /api/projects/{id}/documents` (`?q=` searches full text), `GET\|DELETE /api/documents/{id}`, `GET /api/documents/{id}/download`, `GET /api/documents/{id}/citations`, `POST /api/documents/{id}/export` |
 | Document versions | `GET /api/documents/{id}/versions`, `GET /api/documents/{id}/versions/{n}`, `POST /api/documents/{id}/versions/{n}/restore` |
 | Sessions | `GET\|POST /api/projects/{id}/sessions`, `GET\|PATCH\|DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/{prompt,interrupt}` |
 | Events | `GET /api/events` (SSE) |

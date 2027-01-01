@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/kdsmith18542/rnd/internal/cite"
 	"github.com/kdsmith18542/rnd/internal/model"
 	"github.com/kdsmith18542/rnd/internal/research"
 	"github.com/kdsmith18542/rnd/internal/store"
@@ -476,6 +477,14 @@ func (s *Server) tools() []toolDef {
 		{
 			Name:        "get_document",
 			Description: "Read a full R&D document (Markdown) from the selected project by document ID.",
+			InputSchema: schema(map[string]any{
+				"document_id": map[string]any{"type": "string", "description": "Document ID from list_documents or search_documents"},
+				"project":     projectProp,
+			}, "document_id"),
+		},
+		{
+			Name:        "check_citations",
+			Description: "Check the citations of an R&D document against the project's library: which cited papers are saved, which are not or are unknown to rnd, and where a title, author or year does not fit the identifier next to it. Uses only stored records and changes nothing.",
 			InputSchema: schema(map[string]any{
 				"document_id": map[string]any{"type": "string", "description": "Document ID from list_documents or search_documents"},
 				"project":     projectProp,
@@ -1014,7 +1023,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		return externalText(map[string]any{"project_id": pr.ID, "query": a.Query, "count": len(out), "documents": out})
 
-	case "get_document":
+	case "get_document", "check_citations":
 		var a struct {
 			DocumentID string `json:"document_id"`
 			Project    string `json:"project"`
@@ -1032,6 +1041,13 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		if doc.ProjectID != pr.ID {
 			return "", errors.New("document belongs to another project")
+		}
+		if name == "check_citations" {
+			report, err := cite.CheckDocument(s.Store, doc)
+			if err != nil {
+				return "", err
+			}
+			return externalText(map[string]any{"document_id": doc.ID, "title": doc.Title, "citations": report.Brief()})
 		}
 		return externalText(map[string]any{
 			"document_id": doc.ID, "title": doc.Title, "kind": doc.Kind, "filename": doc.Filename,

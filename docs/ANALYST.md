@@ -9,7 +9,7 @@ and model you pick. Its system prompt and tool set are deliberately scoped to
 | Scholarly research | `research_search`, `research_paper`, `research_citations`, `research_references`, `research_recommend`, `research_fulltext` |
 | Compounding memory | `library_save`, `library_list`, `library_search`, `library_note` (persistent per-project papers, statuses, tags, notes; SQLite FTS5 full-text search) |
 | Read-only project context | `project_files`, `project_read`, `project_search` (confined to the project root; heavy/build dirs skipped; [private files](#private-files) refused), plus GitHub context tools `project_repo`, `project_issues`, `project_pull_requests` |
-| Deliverables | `write_document`, `read_document`, `list_documents`, `search_documents` — Markdown documents of kind `research_paper`, `design_doc`, `plan`, `literature_review`, `memo` |
+| Deliverables | `write_document`, `read_document`, `list_documents`, `search_documents`, `check_citations` — Markdown documents of kind `research_paper`, `design_doc`, `plan`, `literature_review`, `memo` |
 
 There are **no shell or code-editing tools**.
 
@@ -89,6 +89,34 @@ query term rank first, followed by partial matches in bm25 relevance order.
 The system prompt asks the analyst to ground claims in papers, include a
 References section, and cite page numbers (`(Author et al., Year, p. N)`) when a
 claim comes from a `research_fulltext` excerpt.
+
+## Citation check
+
+rnd compares the papers a document cites with what it has stored. The analyst gets the
+result each time it saves a document and is asked to correct it. You can see it under
+**Citations** in the Documents tab or with `rnd doc check`. Coding agents can use the
+`check_citations` tool. A document is always saved, whatever the check finds.
+
+| Result | Meaning |
+|---|---|
+| Details do not fit | The title, authors or year written next to an identifier clearly differ from the paper it belongs to |
+| Unknown to rnd | rnd has no record of the identifier. It can be wrong, or a real paper that rnd has not looked up |
+| Not saved | rnd has seen the paper, but it is not in this project's library |
+| No identifier or match | A citation such as (Smith et al., 2020), or a reference entry without an identifier or link, for which no paper was found |
+
+- Recognised identifiers are DOIs, arXiv, OpenAlex, Semantic Scholar, CorpusId and PubMed
+  IDs, and links to those sites or with a DOI in them. An arXiv number needs `arXiv` in
+  front of it. Links to other sites are not checked.
+- Only clear differences are reported. Years may be up to three years apart, because a
+  preprint often precedes the published version, and titles need to share few words.
+  Outside a References section, text before an identifier counts as a title only if it is
+  quoted, emphasised or linked and capitalised like one.
+- Names and years are ambiguous, so a match without an identifier is weaker evidence.
+- Code blocks are ignored.
+- Nothing is looked up online, except when you choose **Look up and save** for an unknown
+  identifier.
+
+The check does not show whether a paper supports the claim it is cited for.
 
 ## Sessions and streaming
 
