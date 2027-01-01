@@ -204,10 +204,13 @@ func cleanPDFText(s string) string {
 	}, strings.ToValidUTF8(s, ""))
 }
 
+// ErrNoPDFTool means PDF text cannot be extracted on this machine.
+var ErrNoPDFTool = errors.New("pdftotext not found: install poppler-utils (e.g. `sudo apt install poppler-utils`) to extract PDF text")
+
 func extractPDFText(ctx context.Context, pdfPath, txtPath string) error {
 	bin, err := exec.LookPath("pdftotext")
 	if err != nil {
-		return errors.New("pdftotext not found: install poppler-utils (e.g. `sudo apt install poppler-utils`) to extract PDF text")
+		return ErrNoPDFTool
 	}
 	f, err := os.CreateTemp(filepath.Dir(txtPath), filepath.Base(txtPath)+".*.tmp")
 	if err != nil {
@@ -229,6 +232,27 @@ func extractPDFText(ctx context.Context, pdfPath, txtPath string) error {
 		return err
 	}
 	return os.Rename(tmp, txtPath)
+}
+
+// ExtractPDF returns the text of a PDF held in memory, with a form feed between
+// pages.
+func ExtractPDF(ctx context.Context, pdf []byte) (string, error) {
+	dir, err := os.MkdirTemp("", "rnd-pdf-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	in, out := filepath.Join(dir, "in.pdf"), filepath.Join(dir, "out.txt")
+	if err := os.WriteFile(in, pdf, 0o600); err != nil {
+		return "", err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if err := extractPDFText(cctx, in, out); err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(out)
+	return string(raw), err
 }
 
 // FullText downloads the open-access PDF (cached on disk) and extracts its text.

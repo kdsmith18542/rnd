@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Linked folders: `rnd source add` makes a folder of Markdown, text or PDF files
+  searchable in place, by passage, and picks up edits before each search. AI
+  models cannot read a linked folder until you allow it. `--keep-history` keeps
+  earlier versions of its text files.
+
 ### Fixed
 
 - Commands and MCP tools that only read (`library list`/`search`/`export`,

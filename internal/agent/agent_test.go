@@ -808,7 +808,7 @@ func TestFallbackSearchStaysInsideProject(t *testing.T) {
 		t.Skip(err)
 	}
 	tb := NewToolbox(env.store, env.research)
-	access, err := newProjectAccess(context.Background(), env.projectDir)
+	access, err := newProjectAccess(context.Background(), env.store, env.project)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/kdsmith18542/rnd/internal/llm"
 	"github.com/kdsmith18542/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/source"
 )
 
 // planted is a marker put in every private test file; it must never reach a model.
@@ -236,7 +238,7 @@ func TestIgnoreRulesAcrossRepositories(t *testing.T) {
 	isolateGit(t)
 	check := func(t *testing.T, root string, want map[string]bool) {
 		t.Helper()
-		a, err := newProjectAccess(context.Background(), root)
+		a, err := newProjectAccess(context.Background(), nil, &model.Project{Path: root})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -314,7 +316,11 @@ func TestAccessFailsClosedWhenGitCannotAnswer(t *testing.T) {
 				t.Errorf("%s = %q, %v", name, out, err)
 			}
 		}
-		if got := readPromptFile(context.Background(), root, "README.md"); got != "" {
+		access, err := newProjectAccess(context.Background(), nil, &model.Project{Path: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := access.readPromptFile("README.md"); got != "" {
 			t.Errorf("prompt read %q", got)
 		}
 	}
@@ -322,16 +328,71 @@ func TestAccessFailsClosedWhenGitCannotAnswer(t *testing.T) {
 	t.Run("git missing", func(t *testing.T) { t.Setenv("PATH", t.TempDir()); run(t) })
 }
 
-func TestIsSecretPath(t *testing.T) {
-	for p, want := range map[string]bool{
-		".env": true, ".ENV": true, "a/.env.local": true, ".env-prod": true, ".envrc": true, ".env~": true, ".env.bak": true, "prod.env": true,
-		".env.example": false, ".env.sample": false, ".env.template": false, "env.go": false, "environment.md": false,
-		"tls/server.key": true, "tls/server.pem.old": true, "id_rsa": true, "id_ed25519_work": true, "id_rsa.pub": false, "id_rsa_test.go": false,
-		".ssh/config": true, ".aws/credentials": true, ".git/config": true, ".github/workflows/ci.yml": false, ".gitignore": false,
-		".npmrc": true, ".netrc": true, ".docker/config.json": true, "config.json": false, "keys.md": false, "internal/plan.md": false,
-	} {
-		if got := isSecretPath(p); got != want {
-			t.Errorf("isSecretPath(%q) = %v, want %v", p, got, want)
+// The AI switch decides for everything in a linked folder, in both directions.
+func TestLinkedFolderAccess(t *testing.T) {
+	isolateGit(t)
+	eachSearchBackend(t, func(t *testing.T) {
+		env := newTestEnv(t)
+		root := env.projectDir
+		fillPrivateProject(t, root)
+		put(t, root, "internal/.env", planted)
+		put(t, root, "internal/data.bin", planted) // ignored and not an indexed type
+		put(t, root, "internal/.gitignore", "*.md\n")
+		link := func(dir string, ai bool) *model.Source {
+			src, _, err := source.Link(context.Background(), env.store, env.project, filepath.Join(root, dir), source.LinkOptions{AIAccess: ai})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return src
 		}
-	}
+		internal, docs := link("internal", false), link("docs", false)
+		tb := NewToolbox(env.store, env.research)
+		run := func(name, args string) (string, error) {
+			res, err := tb.Get(name).Run(&ToolContext{Ctx: context.Background(), Project: env.project}, json.RawMessage(args))
+			if err != nil {
+				return "", err
+			}
+			return res.Output, nil
+		}
+
+		// Off: even a file git tracks is withheld.
+		for _, p := range []string{"internal/plan.md", "docs/public.md", "docs", "internal/missing.md"} {
+			for _, tool := range []string{"project_read", "project_files"} {
+				if out, err := run(tool, `{"path":"`+p+`"}`); err == nil || !strings.Contains(err.Error(), "AI access to the linked folder") {
+					t.Errorf("%s %s = %q, %v", tool, p, out, err)
+				}
+			}
+		}
+		if out, err := run("project_files", `{}`); err != nil || strings.Contains(out, "internal/") || strings.Contains(out, "docs/") {
+			t.Errorf("files = %s, %v", out, err)
+		}
+		if out, err := run("project_search", `{"pattern":"zebra"}`); err != nil || strings.Contains(out, "internal/") || strings.Contains(out, "docs/") {
+			t.Errorf("search = %s, %v", out, err)
+		}
+
+		if err := errors.Join(env.store.SetSourceAccess(internal.ID, true), env.store.SetSourceAccess(docs.ID, true)); err != nil {
+			t.Fatal(err)
+		}
+		// On: indexed files are readable although git ignores them, secrets never.
+		if out, err := run("project_read", `{"path":"internal/plan.md"}`); err != nil || !strings.Contains(out, planted) {
+			t.Errorf("read = %q, %v", out, err)
+		}
+		for _, p := range []string{"internal/.env", "internal/data.bin", "debug.log"} {
+			if out, err := run("project_read", `{"path":"`+p+`"}`); err == nil {
+				t.Errorf("read %s = %q", p, out)
+			}
+		}
+		for _, args := range []string{`{"pattern":"PLANTED"}`, `{"pattern":"PLANTED","path":"internal"}`, `{"pattern":"PLANTED","glob":"*.md"}`, `{"pattern":"PLANTED","path":"internal/plan.md"}`} {
+			out, err := run("project_search", args)
+			if err != nil || !strings.Contains(out, `"count":1`) || !strings.Contains(out, "internal/plan.md:1:") {
+				t.Errorf("search %s = %s, %v", args, out, err)
+			}
+		}
+		if out, err := run("project_search", `{"pattern":"zebra in public"}`); err != nil || !strings.Contains(out, `"count":1`) {
+			t.Errorf("a tracked file in a shared folder should match once: %s, %v", out, err)
+		}
+		if out, err := run("project_files", `{"path":"internal"}`); err != nil || !strings.Contains(out, "internal/plan.md") || strings.Contains(out, ".env") || strings.Contains(out, "data.bin") {
+			t.Errorf("files = %s, %v", out, err)
+		}
+	})
 }

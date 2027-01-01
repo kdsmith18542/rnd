@@ -25,6 +25,7 @@ import (
 	"github.com/kdsmith18542/rnd/internal/llm"
 	"github.com/kdsmith18542/rnd/internal/model"
 	"github.com/kdsmith18542/rnd/internal/research"
+	"github.com/kdsmith18542/rnd/internal/source"
 	"github.com/kdsmith18542/rnd/internal/store"
 )
 
@@ -866,7 +867,7 @@ const maxProjectFile = 2 << 20
 func (tb *Toolbox) projectFilesTool() *Tool {
 	return &Tool{
 		Name:        "project_files",
-		Description: "List files in the selected project (read-only), optionally filtered by a glob pattern (supports **, * and ?). Heavy directories such as .git, node_modules, vendor, dist and build are skipped. Private files (secrets such as .env, and files git ignores) are never listed. Use this to discover READMEs, docs and relevant source files before reading them.",
+		Description: "List files in the selected project (read-only), optionally filtered by a glob pattern (supports **, * and ?). Heavy directories such as .git, node_modules, vendor, dist and build are skipped. Private files (secrets such as .env, files git ignores, and linked folders without AI access) are never listed. Use this to discover READMEs, docs and relevant source files before reading them.",
 		Parameters: mustSchema(`{
 			"type":"object",
 			"properties":{
@@ -898,7 +899,7 @@ func (tb *Toolbox) projectFilesTool() *Tool {
 			if err != nil {
 				return nil, fmt.Errorf("invalid glob: %v", err)
 			}
-			access, err := newProjectAccess(tc.Ctx, tc.Project.Path)
+			access, err := newProjectAccess(tc.Ctx, tb.Store, tc.Project)
 			if err != nil {
 				return nil, err
 			}
@@ -945,7 +946,7 @@ func (tb *Toolbox) projectFilesTool() *Tool {
 func (tb *Toolbox) projectReadTool() *Tool {
 	return &Tool{
 		Name:        "project_read",
-		Description: "Read a text file from the selected project (read-only): README, docs, configs, specs or source code — useful for grounding design proposals in what the project actually does. Private files (secrets such as .env, and files git ignores) are refused. Returns numbered lines; use offset and limit for large files.",
+		Description: "Read a text file from the selected project (read-only): README, docs, configs, specs or source code — useful for grounding design proposals in what the project actually does. Private files (secrets such as .env, files git ignores, and linked folders without AI access) are refused. Returns numbered lines; use offset and limit for large files.",
 		Parameters: mustSchema(`{
 			"type":"object",
 			"properties":{
@@ -968,7 +969,7 @@ func (tb *Toolbox) projectReadTool() *Tool {
 			if strings.TrimSpace(a.Path) == "" {
 				return nil, errors.New("path is required")
 			}
-			access, err := newProjectAccess(tc.Ctx, tc.Project.Path)
+			access, err := newProjectAccess(tc.Ctx, tb.Store, tc.Project)
 			if err != nil {
 				return nil, err
 			}
@@ -1031,7 +1032,7 @@ func (tb *Toolbox) projectReadTool() *Tool {
 func (tb *Toolbox) projectSearchTool() *Tool {
 	return &Tool{
 		Name:        "project_search",
-		Description: "Search text/regex patterns across the selected project (read-only). Private files (secrets such as .env, and files git ignores) are never searched. Use this to locate features, algorithms or terminology in the project that relate to the research question.",
+		Description: "Search text/regex patterns across the selected project (read-only). Private files (secrets such as .env, files git ignores, and linked folders without AI access) are never searched. Use this to locate features, algorithms or terminology in the project that relate to the research question.",
 		Parameters: mustSchema(`{
 			"type":"object",
 			"properties":{
@@ -1066,7 +1067,7 @@ func (tb *Toolbox) projectSearchTool() *Tool {
 			if a.MaxResults > 100 {
 				a.MaxResults = 100
 			}
-			access, err := newProjectAccess(tc.Ctx, tc.Project.Path)
+			access, err := newProjectAccess(tc.Ctx, tb.Store, tc.Project)
 			if err != nil {
 				return nil, err
 			}
@@ -1085,26 +1086,21 @@ func (tb *Toolbox) projectSearchTool() *Tool {
 				if strings.TrimSpace(a.Glob) != "" {
 					cmdArgs = append(cmdArgs, "-g", a.Glob)
 				}
-				cmdArgs = append(cmdArgs, "-e", a.Pattern, "--", searchPath)
-				cctx, cancel := context.WithTimeout(tc.Ctx, 20*time.Second)
-				defer cancel()
-				cmd := exec.CommandContext(cctx, bin, cmdArgs...)
-				cmd.Dir = access.root
-				var stdout, stderr bytes.Buffer
-				cmd.Stdout = &limitedWriter{w: &stdout, n: 1 << 20}
-				cmd.Stderr = &limitedWriter{w: &stderr, n: 8192}
-				runErr := cmd.Run()
-				if runErr != nil {
-					var ee *exec.ExitError
-					if !errors.As(runErr, &ee) {
-						return nil, fmt.Errorf("search failed: %v", runErr)
-					}
-					if ee.ExitCode() == 2 {
-						msg := strings.TrimSpace(stderr.String())
-						return nil, fmt.Errorf("search error: %s", truncRunes(msg, 300))
-					}
+				cmdArgs = append(cmdArgs, "-e", a.Pattern)
+				raw, err := runRipgrep(tc.Ctx, bin, access.root, append(cmdArgs, "--", searchPath))
+				if err != nil {
+					return nil, err
 				}
-				lines, err := access.visibleMatches(stdout.String())
+				// ripgrep skips ignored files, so shared linked folders need their own pass.
+				if shared := access.sharedFolders(searchPath); len(shared) > 0 {
+					extra := append(cmdArgs, "--no-ignore", "-g", "!**/node_modules/**") // the last glob wins
+					more, err := runRipgrep(tc.Ctx, bin, access.root, append(append(extra, "--"), shared...))
+					if err != nil {
+						return nil, err
+					}
+					raw += "\n" + more
+				}
+				lines, err := access.visibleMatches(raw)
 				if err != nil {
 					return nil, err
 				}
@@ -1113,6 +1109,52 @@ func (tb *Toolbox) projectSearchTool() *Tool {
 			return tb.fallbackSearch(access, searchPath, note, a.Pattern, a.Glob, a.CaseSensitive, a.Literal, a.MaxResults)
 		},
 	}
+}
+
+// runRipgrep returns ripgrep's output; no matches is not an error.
+func runRipgrep(ctx context.Context, bin, dir string, args []string) (string, error) {
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, bin, args...)
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &limitedWriter{w: &stdout, n: 1 << 20}
+	cmd.Stderr = &limitedWriter{w: &stderr, n: 8192}
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			return "", fmt.Errorf("search failed: %v", err)
+		}
+		if ee.ExitCode() == 2 {
+			return "", fmt.Errorf("search error: %s", truncRunes(strings.TrimSpace(stderr.String()), 300))
+		}
+	}
+	return stdout.String(), nil
+}
+
+// sharedFolders returns the parts of a search path that lie in linked folders
+// with AI access, relative to the project.
+func (a *projectAccess) sharedFolders(searchPath string) []string {
+	start := filepath.Join(a.root, filepath.FromSlash(searchPath))
+	var out []string
+	for _, src := range a.linked {
+		target := ""
+		if source.Covers(src, start) {
+			target = start
+		} else if rel, err := filepath.Rel(start, src.Location); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			target = src.Location
+		}
+		if target == "" || !src.AIAccess {
+			continue
+		}
+		if _, err := os.Stat(target); err != nil {
+			continue // on a disk that is not connected
+		}
+		if rel, err := filepath.Rel(a.root, target); err == nil {
+			out = append(out, rel)
+		}
+	}
+	return out
 }
 
 type limitedWriter struct {
@@ -1167,9 +1209,11 @@ func (a *projectAccess) visibleMatches(raw string) ([]string, error) {
 		allowed[rel] = true
 	}
 	var out []string
+	shown := map[string]bool{}
 	for _, m := range matches {
-		if allowed[m.rel] {
-			out = append(out, m.rel+":"+m.text)
+		if line := m.rel + ":" + m.text; allowed[m.rel] && !shown[line] {
+			shown[line] = true
+			out = append(out, line)
 		}
 	}
 	return out, nil

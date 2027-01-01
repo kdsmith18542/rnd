@@ -12,87 +12,54 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/kdsmith18542/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/source"
+	"github.com/kdsmith18542/rnd/internal/store"
 )
 
 // Everything the analyst reads from a project is sent to a model provider, so
 // every project file read goes through projectAccess. Two kinds of file are
-// private: known secret files, always, and files git ignores.
-
-// secretDirs hold credentials (or, for .git, remote URLs that can embed them).
-var secretDirs = map[string]bool{
-	".git": true, ".ssh": true, ".aws": true, ".gnupg": true, ".kube": true,
-}
-
-var secretNames = map[string]bool{
-	".netrc": true, "_netrc": true, ".npmrc": true, ".pypirc": true, ".pgpass": true,
-	".git-credentials": true, ".htpasswd": true, ".dockercfg": true,
-	"credentials.json": true,
-}
-
-var secretExts = map[string]bool{
-	".env": true, ".pem": true, ".key": true, ".p12": true, ".pfx": true, ".ppk": true,
-	".jks": true, ".keystore": true, ".kdbx": true, ".tfstate": true,
-}
-
-// isSecretPath reports whether a slash-separated project path names a file that
-// normally holds credentials. It matches names only, case-insensitively, and
-// cannot recognise a password pasted into an ordinary file.
-func isSecretPath(rel string) bool {
-	parts := strings.Split(strings.ToLower(path.Clean(rel)), "/")
-	for _, p := range parts {
-		if secretDirs[p] {
-			return true
-		}
-	}
-	name := parts[len(parts)-1]
-	// A backup of a secret file is still a secret file.
-	for trimmed := ""; trimmed != name; {
-		trimmed = name
-		for _, suffix := range []string{"~", ".bak", ".backup", ".old", ".orig"} {
-			name = strings.TrimSuffix(name, suffix)
-		}
-	}
-	if strings.HasPrefix(name, ".env") {
-		switch path.Ext(name) {
-		case ".example", ".sample", ".template", ".dist":
-			return false // placeholders meant to be shared
-		}
-		return true
-	}
-	if secretNames[name] || secretExts[path.Ext(name)] {
-		return true
-	}
-	if name == "config.json" && len(parts) > 1 && parts[len(parts)-2] == ".docker" {
-		return true
-	}
-	if path.Ext(name) == "" {
-		for _, key := range []string{"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"} {
-			if strings.HasPrefix(name, key) {
-				return true
-			}
-		}
-	}
-	return false
-}
+// private: known secret files, always, and files git ignores. A linked folder
+// overrides the second rule in both directions: with AI access off nothing in
+// it is readable, with AI access on the files it indexes are.
 
 // projectAccess decides which files of one project the analyst may read.
 type projectAccess struct {
 	ctx      context.Context
 	root     string            // absolute, symlinks resolved
+	linked   []*model.Source   // folders linked to the project; they never overlap
 	repos    map[string]string // directory -> nearest git repository root, "" for none
 	skipRepo map[string]bool   // repositories above root that ignore root itself
 }
 
-func newProjectAccess(ctx context.Context, projectPath string) (*projectAccess, error) {
-	root, _, err := resolveInside(projectPath, "")
+func newProjectAccess(ctx context.Context, st *store.Store, pr *model.Project) (*projectAccess, error) {
+	root, _, err := resolveInside(pr.Path, "")
 	if err != nil {
 		return nil, err
 	}
-	return &projectAccess{ctx: ctx, root: root, repos: map[string]string{}, skipRepo: map[string]bool{}}, nil
+	var linked []*model.Source
+	if st != nil && pr.ID != "" {
+		if linked, err = st.ListSources(pr.ID); err != nil {
+			return nil, fmt.Errorf("cannot tell which linked folders are private: %w", err)
+		}
+	}
+	return &projectAccess{ctx: ctx, root: root, linked: linked, repos: map[string]string{}, skipRepo: map[string]bool{}}, nil
 }
 
 func privateError(rel, why string) error {
-	return fmt.Errorf("%s is private (%s), so rnd does not send it to the model; the user can share it deliberately with `rnd doc import`", rel, why)
+	return fmt.Errorf("%s is private (%s), so rnd does not send it to the model", rel, why)
+}
+
+// linkedFolder returns the linked folder holding a project path, if any.
+func (a *projectAccess) linkedFolder(rel string) *model.Source {
+	abs := filepath.Join(a.root, filepath.FromSlash(rel))
+	for _, src := range a.linked {
+		if source.Covers(src, abs) {
+			return src
+		}
+	}
+	return nil
 }
 
 // open resolves a requested path and refuses it when it is private. An ignored
@@ -105,11 +72,19 @@ func (a *projectAccess) open(requested string) (full, rel, note string, err erro
 		return "", "", "", err
 	}
 	// The requested name matters too: .env may be a link to another file.
-	if isSecretPath(rel) || isSecretPath(path.Base(filepath.ToSlash(strings.TrimSpace(requested)))) {
+	if source.IsSecret(rel) || source.IsSecret(path.Base(filepath.ToSlash(strings.TrimSpace(requested)))) {
 		return "", "", "", privateError(rel, "it usually holds credentials")
 	}
 	if rel == "." {
 		return full, rel, "", nil
+	}
+	if src := a.linkedFolder(rel); src != nil {
+		if !src.AIAccess {
+			return "", "", "", privateError(rel, fmt.Sprintf("AI access to the linked folder %s is off; the user can allow it with `rnd source access %s on`", src.Title, src.ID))
+		}
+		if st, serr := os.Stat(full); source.Includes(src, rel) || serr == nil && st.IsDir() {
+			return full, rel, "", nil
+		}
 	}
 	ignored, err := a.ignored([]string{rel})
 	if err != nil {
@@ -117,7 +92,7 @@ func (a *projectAccess) open(requested string) (full, rel, note string, err erro
 	}
 	if ignored[rel] {
 		if st, serr := os.Stat(full); serr != nil || !st.IsDir() {
-			return "", "", "", privateError(rel, "git ignores it")
+			return "", "", "", privateError(rel, "git ignores it; the user can share its folder with `rnd source add <folder> --allow-ai`")
 		}
 		note = rel + " is ignored by git, so its files are private; only files git tracks there are included."
 	}
@@ -127,12 +102,21 @@ func (a *projectAccess) open(requested string) (full, rel, note string, err erro
 // visible returns the paths that are not private, in order.
 func (a *projectAccess) visible(rels []string) ([]string, error) {
 	candidates := make([]string, 0, len(rels))
+	var ask []string // those git decides
 	for _, rel := range rels {
-		if !isSecretPath(rel) {
-			candidates = append(candidates, rel)
+		if source.IsSecret(rel) {
+			continue
+		}
+		src := a.linkedFolder(rel)
+		if src != nil && !src.AIAccess {
+			continue
+		}
+		candidates = append(candidates, rel)
+		if src == nil || !source.Includes(src, rel) {
+			ask = append(ask, rel)
 		}
 	}
-	ignored, err := a.ignored(candidates)
+	ignored, err := a.ignored(ask)
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +300,7 @@ func (a *projectAccess) walk(start string, match func(rel string) bool, visit fu
 			return nil
 		}
 		if d.IsDir() {
-			if p != start && (skipDirs[d.Name()] || secretDirs[strings.ToLower(d.Name())]) {
+			if p != start && (skipDirs[d.Name()] || source.SecretDirs[strings.ToLower(d.Name())]) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -344,11 +328,7 @@ func (a *projectAccess) walk(start string, match func(rel string) bool, visit fu
 
 // readPromptFile reads a project file for the system prompt, or returns "" when
 // it is missing, private, outside the project or not an ordinary small file.
-func readPromptFile(ctx context.Context, projectPath, name string) string {
-	access, err := newProjectAccess(ctx, projectPath)
-	if err != nil {
-		return ""
-	}
+func (access *projectAccess) readPromptFile(name string) string {
 	full, _, _, err := access.open(name)
 	if err != nil {
 		return ""

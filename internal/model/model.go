@@ -212,3 +212,71 @@ type Event struct {
 	Data      map[string]any `json:"data,omitempty"`
 	Time      time.Time      `json:"time"`
 }
+
+// ---- Sources ----
+
+// SourceKindFolder is a folder on disk that rnd indexes in place.
+const SourceKindFolder = "folder"
+
+// Source statuses. An unavailable source keeps its index, which may be old.
+const (
+	SourceOK          = "ok"
+	SourceUnavailable = "unavailable"
+)
+
+// Source is something a project can search besides its papers and documents.
+type Source struct {
+	ID           string    `json:"id"`
+	ProjectID    string    `json:"project_id"`
+	Kind         string    `json:"kind"`
+	Title        string    `json:"title"`
+	Location     string    `json:"location"` // absolute path, symlinks resolved
+	Include      []string  `json:"include"`  // file name patterns
+	AIAccess     bool      `json:"ai_access"`
+	KeepHistory  bool      `json:"keep_history"`
+	Status       string    `json:"status"`
+	StatusDetail string    `json:"status_detail,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	CheckedAt    time.Time `json:"checked_at"`
+	Files        int       `json:"files"`
+	Passages     int       `json:"passages"`
+	Problems     int       `json:"problems"` // files that could not be indexed
+}
+
+// SourceFile is the indexed state of one file in a source.
+type SourceFile struct {
+	Path      string    `json:"path"` // relative to the source, slash-separated
+	Size      int64     `json:"size"`
+	MtimeNS   int64     `json:"-"`
+	Hash      string    `json:"hash,omitempty"`
+	Pages     int       `json:"pages,omitempty"`
+	Problem   string    `json:"problem,omitempty"` // why it has no passages
+	Splitter  int       `json:"-"`                 // passage format version
+	IndexedAt time.Time `json:"indexed_at"`
+}
+
+// Passage is a searchable piece of a source file. Text files have a line
+// range, PDFs a page.
+type Passage struct {
+	Heading   string `json:"heading,omitempty"` // heading path, "A > B"
+	Text      string `json:"text"`
+	LineStart int    `json:"line_start,omitempty"`
+	LineEnd   int    `json:"line_end,omitempty"`
+	Page      int    `json:"page,omitempty"`
+}
+
+// PassageHit is a search result.
+type PassageHit struct {
+	SourceID string `json:"source_id"`
+	Path     string `json:"path"`
+	Passage
+}
+
+// SourceRevision is the text a file had at some earlier (or the latest) check.
+type SourceRevision struct {
+	Path     string    `json:"path"`
+	Revision int       `json:"revision"`
+	Bytes    int       `json:"bytes"`
+	Content  string    `json:"content,omitempty"` // omitted in listings
+	SeenAt   time.Time `json:"seen_at"`
+}
