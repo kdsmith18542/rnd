@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-31
+
+### Security
+
+- **Update if you use the analyst.** In all earlier versions it could list and
+  read private project files, such as `.env` and files git ignores, and so send
+  them to the model provider. Those files are now refused by `project_files`,
+  `project_read` and `project_search`, and left out of the `README`/`AGENTS.md`
+  prompt excerpts. Secret files are recognised by name, so a password in an
+  ordinary file is not detected.
+- If your analyst relied on ignored files, share their folder with
+  `rnd source add <folder> --allow-ai`, or a copy with `rnd doc import`.
+
 ### Added
 
 - Linked folders: `rnd source add` makes a folder of Markdown, text or PDF files
@@ -20,14 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `doc list`/`search`), and starting `rnd mcp`, no longer register the folder as
   a project. It is registered when something is first saved to it.
 - `library remove` reports an error for a folder that is not a project.
-
-### Security
-
-- The analyst could list, read and search private project files, such as `.env`
-  and files git ignores, and so send them to the model provider. Secret files and
-  git-ignored files are now refused by `project_files`, `project_read` and
-  `project_search`, and left out of the `README`/`AGENTS.md` prompt excerpt. If
-  your analyst relied on an ignored file, share it with `rnd doc import`.
 
 ## [0.3.3] - 2026-12-31
 
