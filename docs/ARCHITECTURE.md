@@ -55,6 +55,9 @@ provider's base URL while a key is saved for it, unless the request also sets th
 key or both addresses belong to the provider. If the key comes from an environment
 variable, the base URL must too.
 
+`POST /api/documents/{id}/export` answers `409` when the exported file was edited in
+the project. Send `{"overwrite": true}` to replace it.
+
 | Area | Endpoints |
 |---|---|
 | Sign-in | `POST /api/auth/redeem` (no token needed) |

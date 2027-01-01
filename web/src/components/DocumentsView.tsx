@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api, apiURL, errorMessage } from '../api';
+import { ApiError, api, apiURL, errorMessage } from '../api';
 import type { DocumentFull, DocumentSummary, DocumentVersion, Project } from '../types';
 import Markdown from './Markdown';
 import { KIND_LABEL, fmtBytes, timeAgo } from '../utils';
@@ -198,7 +198,17 @@ export default function DocumentsView({ project, version, onToast }: Props) {
     if (!doc) return;
     setExporting(true);
     try {
-      const res = await api<{ path: string; bytes: number }>(`/api/documents/${doc.id}/export`, { method: 'POST' });
+      const send = (overwrite: boolean) =>
+        api<{ path: string; bytes: number }>(`/api/documents/${doc.id}/export`, { method: 'POST', body: { overwrite } });
+      let res;
+      try {
+        res = await send(false);
+      } catch (e) {
+        // 409: the file in the project was edited since the last export.
+        if (!(e instanceof ApiError) || e.status !== 409) throw e;
+        if (!confirm(`${e.message}.\n\nReplace it with the version in rnd? The changes in the file will be lost.`)) return;
+        res = await send(true);
+      }
       setExportedPath(res.path);
       onToast(`Exported to ${res.path}`, 'success');
     } catch (e) {

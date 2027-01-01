@@ -21,7 +21,7 @@ rnd doc history <document-id> [--json]            # earlier versions, kept on ev
 rnd doc restore <document-id> <version>           # make one current again (undoable)
 rnd doc import brief.md --kind literature_review [--title T] [-p <project>]
 rnd doc update <document-id> brief.md             # replace the text, keep the old version
-rnd doc export <document-id> [-o out.md|-]        # default: <project>/rnd-docs/<filename>; - = stdout
+rnd doc export <document-id> [-o out.md|-] [--force]  # default: <project>/rnd-docs/<filename>; - = stdout
 rnd source add <folder> [--allow-ai] [--keep-history] [--outside] [--include '*.md,*.txt'] [--exclude '*.go.txt'] [-p <project>]
 rnd source search "cache layout" [--source <id>] [--include-private] [-n 10] [--json]
 rnd source list | show <id> | refresh <id> | remove <id> [--delete-history]
@@ -58,6 +58,14 @@ A folder becomes a project when you run `rnd project add`, or the first time you
 save to it (`library add`/`note`, `doc import`, `source add`, `rnd run`). Commands that only
 read never register one: in a folder that is not a project they return an empty
 result (`project_id` is `""` in JSON) and a note on stderr.
+
+## Exporting documents
+
+`rnd doc export` and **Export to project** in the GUI replace a file in `rnd-docs/`
+only if it still holds a version of that document. If you edited the file, rnd keeps
+it and says so: save your edits with `rnd doc update <document-id> <file>`, or replace
+the file with `--force` (the GUI asks). rnd does not export through symbolic links in
+`rnd-docs/`. With `-o` the file you name is always replaced.
 
 ## Linked folders
 

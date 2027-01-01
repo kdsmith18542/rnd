@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/kdsmith18542/rnd/internal/export"
 	"github.com/kdsmith18542/rnd/internal/model"
 	"github.com/kdsmith18542/rnd/internal/store"
 )
@@ -172,6 +173,7 @@ func newDocumentCmd() *cobra.Command {
 	cmd.AddCommand(importCmd)
 
 	var exportOut string
+	var exportForce bool
 	exportCmd := &cobra.Command{
 		Use:   "export <document-id>",
 		Short: "Export a document as Markdown (default: <project>/rnd-docs/<filename>)",
@@ -190,17 +192,24 @@ func newDocumentCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				name := filepath.Base(doc.Filename)
-				if name == "." || name == "/" || name == "" {
-					name = "document.md"
-				}
 				dest := strings.TrimSpace(exportOut)
 				if dest == "" {
-					dest = filepath.Join(pr.Path, "rnd-docs", name)
-				} else if st, statErr := os.Stat(dest); statErr == nil && st.IsDir() {
-					dest = filepath.Join(dest, name)
-				} else if strings.HasSuffix(dest, string(os.PathSeparator)) {
-					dest = filepath.Join(dest, name)
+					dest, err = export.ToProject(rt.Store, pr, doc, exportForce)
+					var changed *export.ChangedError
+					var badPath *export.PathError
+					switch {
+					case errors.As(err, &changed):
+						return fmt.Errorf("%w; keep the changes with `rnd doc update %s %s`, or replace the file with --force", err, doc.ID, changed.Path)
+					case errors.As(err, &badPath):
+						return fmt.Errorf("%w; choose the destination with -o", err)
+					case err != nil:
+						return err
+					}
+					fmt.Fprintf(cmd.OutOrStdout(), "%s\n", dest)
+					return nil
+				}
+				if st, statErr := os.Stat(dest); statErr == nil && st.IsDir() || strings.HasSuffix(dest, string(os.PathSeparator)) {
+					dest = filepath.Join(dest, export.FileName(doc))
 				}
 				if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 					return err
@@ -214,6 +223,7 @@ func newDocumentCmd() *cobra.Command {
 		},
 	}
 	exportCmd.Flags().StringVarP(&exportOut, "out", "o", "", "Destination file or directory, or - for stdout (default: <project>/rnd-docs/<filename>)")
+	exportCmd.Flags().BoolVar(&exportForce, "force", false, "Replace the file in rnd-docs even if it was edited since its last export")
 	cmd.AddCommand(exportCmd)
 
 	// show (read the Markdown content without exporting a file)

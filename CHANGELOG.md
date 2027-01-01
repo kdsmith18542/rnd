@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   new `content_notice` field.
 - `rnd gui` and `rnd serve` print the address they really listen on, and warn when
   `--host` lets other devices reach the server.
+- Exporting a document no longer follows symbolic links. If `rnd-docs`, or the file in
+  it, is a link, the export is refused; choose the destination with
+  `rnd doc export -o` instead.
 
 ### Changed
 
@@ -31,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `recommend`, `pdf` and `library add` still accept a title.
 - HTTP API clients get their token by sending the code from a printed link to
   `POST /api/auth/redeem`. The token is no longer part of the page.
+- Exporting a document keeps a file in `rnd-docs` that you edited since its last
+  export. The web UI asks before replacing it, `rnd doc export` needs `--force`, and
+  the HTTP API answers `409` unless `overwrite` is set. `-o` still replaces the file
+  you name.
 
 ### Fixed
 
