@@ -1,4 +1,4 @@
-import type { Paper } from './types';
+import type { CitationReport, CitedPaper, Paper } from './types';
 
 export const STATUSES = ['inbox', 'reading', 'used', 'cited', 'discarded'] as const;
 
@@ -94,6 +94,25 @@ export function samePaper(a: Paper, b: Paper): boolean {
   if (a.id === b.id) return true;
   const eq = (x?: string, y?: string) => !!x && !!y && x.toLowerCase() === y.toLowerCase();
   return eq(a.doi, b.doi) || eq(a.arxiv_id, b.arxiv_id) || eq(a.s2_id, b.s2_id) || eq(a.openalex_id, b.openalex_id);
+}
+
+/** Cited papers that need attention, by reason. */
+export function citationGroups(r: CitationReport): { title: string; papers: CitedPaper[] }[] {
+  const differs = (p: CitedPaper) => (p.differences || []).length > 0;
+  return [
+    { title: 'Details that do not fit the identifier', papers: r.papers.filter(differs) },
+    { title: 'Unknown to rnd', papers: r.papers.filter((p) => p.status === 'unknown') },
+    { title: 'Not saved in this project', papers: r.papers.filter((p) => p.status === 'not_saved' && !differs(p)) },
+  ].filter((g) => g.papers.length > 0);
+}
+
+export function citationIssues(r: CitationReport): number {
+  return citationGroups(r).reduce((n, g) => n + g.papers.length, r.unmatched.length);
+}
+
+export function lineList(lines: number[]): string {
+  const shown = lines.slice(0, 5).join(', ') + (lines.length > 5 ? ` and ${lines.length - 5} more` : '');
+  return `${lines.length === 1 ? 'line' : 'lines'} ${shown}`;
 }
 
 export function sourceLabel(src: string): string {

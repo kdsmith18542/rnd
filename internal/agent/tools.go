@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/kdsmith18542/rnd/internal/cite"
 	"github.com/kdsmith18542/rnd/internal/github"
 	"github.com/kdsmith18542/rnd/internal/llm"
 	"github.com/kdsmith18542/rnd/internal/model"
@@ -78,6 +79,7 @@ func NewToolbox(st *store.Store, rs *research.Service) *Toolbox {
 		tb.readDocumentTool(),
 		tb.listDocumentsTool(),
 		tb.searchDocumentsTool(),
+		tb.checkCitationsTool(),
 	} {
 		tb.add(t)
 	}
@@ -1516,7 +1518,7 @@ func (tb *Toolbox) projectPullRequestsTool() *Tool {
 func (tb *Toolbox) writeDocumentTool() *Tool {
 	return &Tool{
 		Name:        "write_document",
-		Description: "Create or update a Markdown deliverable for the selected project: research_paper, design_doc, plan, literature_review or memo. The document is stored in the project's Documents (visible in the GUI, exportable to the project folder). Pass document_id to replace an existing document's title/kind/content. Write complete, well-structured, citation-grounded documents; never write production code (architecture, algorithms in prose and evaluation plans are fine).",
+		Description: "Create or update a Markdown deliverable for the selected project: research_paper, design_doc, plan, literature_review or memo. The document is stored in the project's Documents (visible in the GUI, exportable to the project folder). Pass document_id to replace an existing document's title/kind/content. Write complete, well-structured, citation-grounded documents; never write production code (architecture, algorithms in prose and evaluation plans are fine). The result includes a check of the document's citations against the library.",
 		Parameters: mustSchema(`{
 			"type":"object",
 			"properties":{
@@ -1596,6 +1598,11 @@ func (tb *Toolbox) writeDocumentTool() *Tool {
 				"updated":     !isNew,
 				"note":        "Saved to the project's Documents tab (the user can read and export it there).",
 			}
+			if report, err := cite.CheckDocument(tb.Store, doc); err != nil {
+				out["citations"] = map[string]any{"error": "the document is saved, but its citations could not be checked: " + err.Error()}
+			} else {
+				out["citations"] = report.Brief()
+			}
 			meta := map[string]any{
 				"document_id": doc.ID,
 				"title":       doc.Title,
@@ -1665,6 +1672,39 @@ func (tb *Toolbox) listDocumentsTool() *Tool {
 	}
 }
 
+func (tb *Toolbox) checkCitationsTool() *Tool {
+	return &Tool{
+		Name:        "check_citations",
+		Description: "Check the citations of a saved document against this project's library: which cited papers are saved, which are not or are unknown to rnd, and where a title, author or year does not fit the identifier next to it. Uses only stored records. write_document already returns this check; use the tool for existing documents, or after saving papers.",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{"document_id":{"type":"string","description":"Document ID"}},
+			"required":["document_id"],
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				DocumentID string `json:"document_id"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			doc, err := tb.Store.GetDocument(strings.TrimSpace(a.DocumentID))
+			if err != nil {
+				return nil, fmt.Errorf("document not found: %s", a.DocumentID)
+			}
+			if doc.ProjectID != tc.Project.ID {
+				return nil, errors.New("document belongs to another project")
+			}
+			report, err := cite.CheckDocument(tb.Store, doc)
+			if err != nil {
+				return nil, err
+			}
+			return &ToolResult{Output: jsonOut(map[string]any{"document_id": doc.ID, "title": doc.Title, "citations": report.Brief()})}, nil
+		},
+	}
+}
+
 // summarizeToolCall makes a short human-readable label for a tool invocation.
 func summarizeToolCall(name string, args any) string {
 	m, ok := args.(map[string]any)
@@ -1691,6 +1731,8 @@ func summarizeToolCall(name string, args any) string {
 		return fmt.Sprintf("Search library: %s", get("query"))
 	case "search_documents":
 		return fmt.Sprintf("Search documents: %s", get("query"))
+	case "check_citations":
+		return "Check citations"
 	case "project_read":
 		return fmt.Sprintf("Read %s", get("path"))
 	case "project_search":

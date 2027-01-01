@@ -137,8 +137,8 @@ func TestServeProtocol(t *testing.T) {
 
 	// tools/list
 	tools, _ := resps[1].Result["tools"].([]any)
-	if len(tools) != 13 {
-		t.Fatalf("tools = %d, want 13", len(tools))
+	if len(tools) != 14 {
+		t.Fatalf("tools = %d, want 14", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tl := range tools {
@@ -148,7 +148,7 @@ func TestServeProtocol(t *testing.T) {
 			t.Errorf("tool %v has no inputSchema", m["name"])
 		}
 	}
-	for _, want := range []string{"search_papers", "get_paper", "get_citations", "get_references", "get_recommendations", "get_fulltext", "save_to_library", "list_library", "search_library", "add_library_note", "list_documents", "search_documents", "get_document"} {
+	for _, want := range []string{"search_papers", "get_paper", "get_citations", "get_references", "get_recommendations", "get_fulltext", "save_to_library", "list_library", "search_library", "add_library_note", "list_documents", "search_documents", "get_document", "check_citations"} {
 		if !names[want] {
 			t.Errorf("missing tool %q", want)
 		}
@@ -590,5 +590,23 @@ func TestFullTextExcerptsCarryPageNumbers(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(text), &got); err != nil || got.Pages != 2 || len(got.Excerpts) != 1 || got.Excerpts[0].Page != 2 || !strings.Contains(got.Excerpts[0].Text, "zebra") {
 		t.Fatalf("full text = %s, %v", text, err)
+	}
+}
+
+func TestCheckCitations(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	doc := &model.Document{ProjectID: srv.DefaultProject.ID, Title: "Review", Content: "Invented (arXiv:2499.99999)."}
+	other := &model.Document{ProjectID: "proj_other", Title: "Other", Content: "text"}
+	for _, d := range []*model.Document{doc, other} {
+		if err := st.SaveDocument(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := srv.callTool(context.Background(), "check_citations", json.RawMessage(fmt.Sprintf(`{"document_id":%q}`, doc.ID)))
+	if err != nil || !strings.Contains(out, `"ref":"arxiv:2499.99999","status":"unknown"`) || !strings.Contains(out, untrustedNotice) {
+		t.Errorf("check_citations = %s, %v", out, err)
+	}
+	if out, err := srv.callTool(context.Background(), "check_citations", json.RawMessage(fmt.Sprintf(`{"document_id":%q}`, other.ID))); err == nil {
+		t.Errorf("checked a document of another project: %s", out)
 	}
 }

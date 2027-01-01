@@ -5,7 +5,7 @@
 `search_papers`, `get_paper`, `get_citations`, `get_references`,
 `get_recommendations`, `get_fulltext`, `save_to_library`, `list_library`,
 `search_library`, `add_library_note`, `list_documents`, `search_documents`,
-`get_document`.
+`get_document`, `check_citations`.
 
 Register it with your harness. For example:
 
@@ -24,6 +24,9 @@ the first `save_to_library` or `add_library_note` call does.
 
 With a query, `get_fulltext` returns each matching excerpt as
 `{"page": <PDF page>, "text": "..."}`.
+
+`check_citations` compares the papers a document cites with the project's library and
+returns only what needs attention. See [what is checked](ANALYST.md#citation-check).
 
 Research calls run side by side, so a slow download does not hold up other requests,
 and a client can cancel one. Library and document calls run in the order they were

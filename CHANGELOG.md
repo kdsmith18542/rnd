@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Citation check: rnd compares the papers a document cites with the project's library. It
+  lists papers that are not saved or not known, and titles, authors and years that do not
+  fit the identifier next to them. The analyst gets the result when it saves a document,
+  and it is available under **Citations** in the Documents tab, with `rnd doc check` and
+  as the MCP tool `check_citations`. It works offline and does not show whether a paper
+  supports a claim. See [citation check](docs/ANALYST.md#citation-check).
+
 ### Security
 
 - The web UI opens from a one-time link that rnd prints in its terminal, and

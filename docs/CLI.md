@@ -17,6 +17,7 @@ rnd library export [--format bibtex|ris] [--status S] [--tag T] [-o file|-] [-p 
 rnd doc list [-p <project>] [--kind K] [--json]
 rnd doc search <query...> [-p <project>] [--kind K] [--limit 10] [--json]
 rnd doc show <document-id> [--version N] [--json]  # print Markdown to stdout (alias: read, cat)
+rnd doc check <document-id> [--json]              # compare its citations with the library
 rnd doc history <document-id> [--json]            # earlier versions, kept on every revision
 rnd doc restore <document-id> <version>           # make one current again (undoable)
 rnd doc import brief.md --kind literature_review [--title T] [-p <project>]
@@ -58,6 +59,15 @@ A folder becomes a project when you run `rnd project add`, or the first time you
 save to it (`library add`/`note`, `doc import`, `source add`, `rnd run`). Commands that only
 read never register one: in a folder that is not a project they return an empty
 result (`project_id` is `""` in JSON) and a note on stderr.
+
+## Checking citations
+
+`rnd doc check` lists the papers a document cites that are not in the project's library,
+and the titles, authors and years that do not fit the identifier next to them. It works
+offline. To look up an identifier that rnd does not know, use `rnd paper <id>`, or
+`rnd library add <id>` to save the paper as well. `rnd doc import` and `rnd doc update`
+print a note when something needs attention. See
+[what is checked](ANALYST.md#citation-check).
 
 ## Exporting documents
 

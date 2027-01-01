@@ -57,6 +57,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/documents/{id}/versions/{version}/restore", a.handleRestoreDocumentVersion)
 	mux.HandleFunc("POST /api/documents/{id}/export", a.handleExportDocument)
 	mux.HandleFunc("GET /api/documents/{id}/download", a.handleDownloadDocument)
+	mux.HandleFunc("GET /api/documents/{id}/citations", a.handleCheckCitations)
 
 	mux.HandleFunc("GET /api/projects/{id}/sessions", a.handleListSessions)
 	mux.HandleFunc("POST /api/projects/{id}/sessions", a.handleCreateSession)
@@ -798,6 +799,20 @@ func (a *App) handleGetDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"document": doc})
+}
+
+func (a *App) handleCheckCitations(w http.ResponseWriter, r *http.Request) {
+	doc, err := a.Store.GetDocument(r.PathValue("id"))
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	report, err := cite.CheckDocument(a.Store, doc)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"document_id": doc.ID, "citations": report})
 }
 
 func (a *App) handleDeleteDocument(w http.ResponseWriter, r *http.Request) {
