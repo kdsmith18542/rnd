@@ -17,6 +17,7 @@
 │             usage meters · offline mock provider                                 │
 │ agent       analyst loop · tools · compaction · system prompt builder            │
 │ github      read-only GitHub client for project context                          │
+│ source      linked folders: change detection, passages, secret-file rules        │
 │ mcp         MCP stdio server for external agent harnesses                        │
 │ server      HTTP API · SSE · static assets · token auth · export                 │
 │ store       SQLite: papers, cache, projects, library, notes, sessions,           │

@@ -28,13 +28,17 @@ that go into the system prompt.
 - **Files git ignores**, including through nested repositories, `.git/info/exclude`
   and your global ignore file. Files git tracks stay readable. If git is missing
   or cannot answer for a repository, no project files are shared.
+- **Linked folders whose AI access is off** ([linked folders](CLI.md#linked-folders)).
+  This covers everything in the folder, including files git tracks.
 
 Outside a git repository only the secret list applies, even if the folder has a
 `.gitignore`. The same is true when you open a folder that a repository above it
 ignores as a whole.
 
-To share a private Markdown file on purpose, import it with
-`rnd doc import <file>`. The analyst can then read that copy.
+To share private files on purpose, link their folder with
+`rnd source add <folder> --allow-ai`. The analyst can then read its Markdown, text
+and other indexed files in place, but still no secret files. To share a single
+Markdown file, import a copy with `rnd doc import <file>`.
 
 ## GitHub project context
 

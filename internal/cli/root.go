@@ -173,6 +173,7 @@ func NewRootCmd() *cobra.Command {
 		newProjectCmd(),
 		newLibraryCmd(),
 		newDocumentCmd(),
+		newSourceCmd(),
 		newProvidersCmd(),
 		newModelsCmd(),
 		newUsageCmd(),

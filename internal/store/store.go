@@ -167,7 +167,7 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	st := &Store{db: db}
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + sourcesSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -783,6 +783,10 @@ func (s *Store) DeleteProject(id string) error {
 		`DELETE FROM library_fts WHERE project_id=?`,
 		`DELETE FROM notes WHERE project_id=?`,
 		`DELETE FROM project_papers WHERE project_id=?`,
+		`DELETE FROM passages WHERE source_id IN (SELECT id FROM sources WHERE project_id=?)`,
+		`DELETE FROM source_files WHERE source_id IN (SELECT id FROM sources WHERE project_id=?)`,
+		`DELETE FROM source_revisions WHERE source_id IN (SELECT id FROM sources WHERE project_id=?)`,
+		`DELETE FROM sources WHERE project_id=?`,
 		`DELETE FROM projects WHERE id=?`,
 	} {
 		if _, err := tx.Exec(q, id); err != nil {
