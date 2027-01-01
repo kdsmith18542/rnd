@@ -335,6 +335,60 @@ func TestLinkRefusals(t *testing.T) {
 	}
 }
 
+func TestExclude(t *testing.T) {
+	e := newEnv(t)
+	e.put("main.go.txt", "walrus")
+	e.put("B.GO.TXT", "walrus")
+	src := e.link(LinkOptions{Exclude: []string{"*.go.txt"}})
+	if got := e.find(src, "walrus"); got != "plan.md" {
+		t.Errorf("found %q", got)
+	}
+	set := func(patterns ...string) (*Report, error) {
+		return SetExclude(context.Background(), e.st, src, patterns)
+	}
+	if r, err := set(); err != nil || r.Added != 2 {
+		t.Errorf("clear = %+v, %v", r, err)
+	}
+	if r, err := set("main*", "b.*"); err != nil || r.Removed != 2 {
+		t.Errorf("exclude = %+v, %v", r, err)
+	}
+	// Leaving out everything looks like an empty disk, so it is refused.
+	for _, bad := range []string{"*", "a/b"} {
+		if _, err := set(bad); err == nil {
+			t.Errorf("exclude %s accepted", bad)
+		}
+	}
+	got, err := e.st.GetSource(src.ID)
+	if err != nil || strings.Join(got.Exclude, ",") != "main*,b.*" || got.Status != model.SourceOK || e.find(src, "walrus") != "plan.md" {
+		t.Errorf("after refusals: %+v, %v", got, err)
+	}
+}
+
+func TestPreviewAndPartialMatches(t *testing.T) {
+	e := newEnv(t)
+	filler := strings.Repeat("filler words go here ", 60)
+	e.put("full.md", "# Note\n\n"+filler+"the Lemur met a gecko "+filler)
+	e.put("half.md", filler+"only a lemur")
+	e.put("title.md", "# Lemur gecko\n\nStarts here.\n")
+	src := e.link(LinkOptions{})
+	hits, err := e.st.SearchPassages([]string{src.ID}, "lemur gecko", 10)
+	if err != nil || len(hits) != 3 {
+		t.Fatalf("hits = %+v, %v", hits, err)
+	}
+	want := map[string]struct {
+		preview string
+		partial bool
+	}{"full.md": {"the Lemur met a gecko", false}, "half.md": {"only a lemur", true}, "title.md": {"Starts here.", false}}
+	for _, h := range hits {
+		if w := want[h.Path]; !strings.Contains(h.Preview, w.preview) || h.Partial != w.partial || len(h.Preview) > 500 {
+			t.Errorf("%s: partial %v, preview %q", h.Path, h.Partial, h.Preview)
+		}
+	}
+	if hits, _ := e.st.SearchPassages([]string{src.ID}, "lemur", 10); len(hits) != 3 || hits[0].Partial || hits[1].Partial || hits[2].Partial {
+		t.Errorf("one word cannot match in part: %+v", hits)
+	}
+}
+
 func TestSearchRanking(t *testing.T) {
 	e := newEnv(t)
 	var long strings.Builder

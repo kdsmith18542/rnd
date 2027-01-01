@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS sources (
 	title TEXT NOT NULL,
 	location TEXT NOT NULL,
 	include TEXT NOT NULL DEFAULT '',
+	exclude TEXT NOT NULL DEFAULT '',
 	ai_access INTEGER NOT NULL DEFAULT 0,
 	keep_history INTEGER NOT NULL DEFAULT 0,
 	status TEXT NOT NULL DEFAULT 'ok',
@@ -78,7 +79,20 @@ CREATE TRIGGER IF NOT EXISTS passages_ad AFTER DELETE ON passages BEGIN
 END;
 `
 
-const sourceColumns = `s.id, s.project_id, s.kind, s.title, s.location, s.include, s.ai_access, s.keep_history,
+// migrateSources adds columns to databases made before they existed.
+func (s *Store) migrateSources() error {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('sources') WHERE name='exclude'`).Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	_, err := s.db.Exec(`ALTER TABLE sources ADD COLUMN exclude TEXT NOT NULL DEFAULT ''`)
+	if err != nil && strings.Contains(err.Error(), "duplicate column") {
+		return nil // another rnd process added it just now
+	}
+	return err
+}
+
+const sourceColumns = `s.id, s.project_id, s.kind, s.title, s.location, s.include, s.exclude, s.ai_access, s.keep_history,
 	s.status, s.status_detail, s.created_at, s.checked_at,
 	(SELECT COUNT(*) FROM source_files f WHERE f.source_id=s.id),
 	(SELECT COUNT(*) FROM passages p WHERE p.source_id=s.id),
@@ -86,9 +100,9 @@ const sourceColumns = `s.id, s.project_id, s.kind, s.title, s.location, s.includ
 
 func scanSource(row interface{ Scan(...any) error }) (*model.Source, error) {
 	var src model.Source
-	var include string
+	var include, exclude string
 	var created, checked int64
-	err := row.Scan(&src.ID, &src.ProjectID, &src.Kind, &src.Title, &src.Location, &include, &src.AIAccess, &src.KeepHistory,
+	err := row.Scan(&src.ID, &src.ProjectID, &src.Kind, &src.Title, &src.Location, &include, &exclude, &src.AIAccess, &src.KeepHistory,
 		&src.Status, &src.StatusDetail, &created, &checked, &src.Files, &src.Passages, &src.Problems)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -96,7 +110,10 @@ func scanSource(row interface{ Scan(...any) error }) (*model.Source, error) {
 	if err != nil {
 		return nil, err
 	}
-	src.Include = strings.Split(include, ",")
+	src.Include, src.Exclude = strings.Split(include, ","), []string{}
+	if exclude != "" {
+		src.Exclude = strings.Split(exclude, ",")
+	}
 	src.CreatedAt, src.CheckedAt = fromMS(created), fromMS(checked)
 	return &src, nil
 }
@@ -106,9 +123,9 @@ func (s *Store) AddSource(src *model.Source) error {
 	src.ID = newID("src_")
 	src.CreatedAt = time.Now()
 	src.Status = model.SourceOK
-	_, err := s.db.Exec(`INSERT INTO sources(id, project_id, kind, title, location, include, ai_access, keep_history, status, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`, src.ID, src.ProjectID, src.Kind, src.Title, src.Location,
-		strings.Join(src.Include, ","), src.AIAccess, src.KeepHistory, src.Status, ms(src.CreatedAt))
+	_, err := s.db.Exec(`INSERT INTO sources(id, project_id, kind, title, location, include, exclude, ai_access, keep_history, status, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, src.ID, src.ProjectID, src.Kind, src.Title, src.Location,
+		strings.Join(src.Include, ","), strings.Join(src.Exclude, ","), src.AIAccess, src.KeepHistory, src.Status, ms(src.CreatedAt))
 	return err
 }
 
@@ -147,6 +164,11 @@ func (s *Store) updateSource(query string, args ...any) error {
 
 func (s *Store) SetSourceAccess(id string, allowed bool) error {
 	return s.updateSource(`UPDATE sources SET ai_access=? WHERE id=?`, allowed, id)
+}
+
+// SetSourceExclude replaces the patterns left out. It takes effect at the next refresh.
+func (s *Store) SetSourceExclude(id string, patterns []string) error {
+	return s.updateSource(`UPDATE sources SET exclude=? WHERE id=?`, strings.Join(patterns, ","), id)
 }
 
 func (s *Store) SetSourceHistory(id string, keep bool) error {
@@ -327,6 +349,7 @@ func (s *Store) SearchPassages(sourceIDs []string, query string, limit int) ([]*
 	}
 	limit = min(limit, 100)
 	var overflow []*model.PassageHit
+	ids := map[*model.PassageHit]int64{}
 	seen := map[int64]bool{}
 	perFile := map[string]int{}
 	run := func(op string) error {
@@ -352,6 +375,8 @@ func (s *Store) SearchPassages(sourceIDs []string, query string, limit int) ([]*
 				continue
 			}
 			seen[id] = true
+			ids[&h] = id
+			h.Partial = op == "OR" // the "AND" pass has already returned the full matches
 			file := h.SourceID + "\x00" + h.Path
 			if perFile[file] >= maxPassagesPerFile {
 				if len(overflow) < limit {
@@ -372,5 +397,14 @@ func (s *Store) SearchPassages(sourceIDs []string, query string, limit int) ([]*
 			return nil, err
 		}
 	}
-	return append(out, overflow[:min(len(overflow), limit-len(out))]...), nil
+	out = append(out, overflow[:min(len(overflow), limit-len(out))]...)
+	for _, h := range out {
+		// Asked per result, because within the ranking query it would run for every match.
+		if err := s.db.QueryRow(`SELECT snippet(passages_fts, 2, '', '', '…', 56) FROM passages_fts WHERE passages_fts MATCH ? AND rowid=?`,
+			ftsExpr(tokens, "OR"), ids[h]).Scan(&h.Preview); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		h.Preview = strings.Join(strings.Fields(h.Preview), " ")
+	}
+	return out, nil
 }

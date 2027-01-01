@@ -88,6 +88,33 @@ func TestDeleteProjectClearsEveryTable(t *testing.T) {
 	}
 }
 
+// The first version of the sources table had no exclude column.
+func TestSourcesGainExcludeColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rnd.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &model.Source{ProjectID: "p", Kind: model.SourceKindFolder, Title: "f", Location: "/f", Include: []string{"*.md"}, KeepHistory: true}
+	if err := st.AddSource(src); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`ALTER TABLE sources DROP COLUMN exclude`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	for range 2 {
+		if st, err = Open(path); err != nil {
+			t.Fatal(err)
+		}
+		got, err := st.GetSource(src.ID)
+		if err != nil || len(got.Exclude) != 0 || !got.KeepHistory || got.Location != "/f" {
+			t.Errorf("source = %+v, %v", got, err)
+		}
+		st.Close()
+	}
+}
+
 func TestPutSourceFileAfterRemoval(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "rnd.db"))
 	if err != nil {

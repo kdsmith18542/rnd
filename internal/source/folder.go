@@ -42,6 +42,7 @@ var extractPDF = research.ExtractPDF
 // LinkOptions are the choices made when a folder is linked.
 type LinkOptions struct {
 	Include      []string
+	Exclude      []string // leaves out files that Include would take
 	AIAccess     bool
 	KeepHistory  bool
 	AllowOutside bool // the folder may be outside the project
@@ -67,7 +68,11 @@ func Covers(src *model.Source, abs string) bool {
 // Includes reports whether the source indexes files with this name.
 func Includes(src *model.Source, name string) bool {
 	name = strings.ToLower(path.Base(filepath.ToSlash(name)))
-	for _, pattern := range src.Include {
+	return matchAny(src.Include, name) && !matchAny(src.Exclude, name)
+}
+
+func matchAny(patterns []string, name string) bool {
+	for _, pattern := range patterns {
 		if ok, _ := path.Match(strings.ToLower(pattern), name); ok {
 			return true
 		}
@@ -75,22 +80,45 @@ func Includes(src *model.Source, name string) bool {
 	return false
 }
 
-func cleanInclude(patterns []string) ([]string, error) {
-	if len(patterns) == 0 {
-		return DefaultInclude, nil
-	}
+func checkPatterns(patterns []string) error {
 	for _, p := range patterns {
 		if _, err := path.Match(p, ""); err != nil || p == "" || strings.ContainsAny(p, "/,") {
-			return nil, fmt.Errorf("invalid pattern %q: use file name patterns such as *.md", p)
+			return fmt.Errorf("invalid pattern %q: use file name patterns such as *.md", p)
 		}
 	}
-	return patterns, nil
+	return nil
+}
+
+// SetExclude changes which files a linked folder leaves out and updates its
+// index. Versions already kept of those files stay.
+func SetExclude(ctx context.Context, st *store.Store, src *model.Source, patterns []string) (*Report, error) {
+	if err := checkPatterns(patterns); err != nil {
+		return nil, err
+	}
+	previous := src.Exclude
+	if err := st.SetSourceExclude(src.ID, patterns); err != nil {
+		return nil, err
+	}
+	src.Exclude = patterns
+	report, err := Refresh(ctx, st, src, false)
+	if err == nil && report.Unavailable != "" {
+		// Nothing would be left, or the folder cannot be read right now.
+		err = fmt.Errorf("the patterns were not changed: %s", report.Unavailable)
+	}
+	if err != nil {
+		src.Exclude = previous
+		return nil, errors.Join(err, st.SetSourceExclude(src.ID, previous), st.SetSourceStatus(src.ID, src.Status, src.StatusDetail))
+	}
+	return report, nil
 }
 
 // resolve validates a folder and options; it returns the folder's real path.
 func resolve(pr *model.Project, dir string, opt LinkOptions) (string, []string, error) {
-	include, err := cleanInclude(opt.Include)
-	if err != nil {
+	include := opt.Include
+	if len(include) == 0 {
+		include = DefaultInclude
+	}
+	if err := errors.Join(checkPatterns(include), checkPatterns(opt.Exclude)); err != nil {
 		return "", nil, err
 	}
 	abs, err := filepath.Abs(dir)
@@ -141,7 +169,7 @@ func Link(ctx context.Context, st *store.Store, pr *model.Project, dir string, o
 		title = filepath.ToSlash(rel)
 	}
 	src := &model.Source{ProjectID: pr.ID, Kind: model.SourceKindFolder, Title: title, Location: abs,
-		Include: include, AIAccess: opt.AIAccess, KeepHistory: opt.KeepHistory}
+		Include: include, Exclude: opt.Exclude, AIAccess: opt.AIAccess, KeepHistory: opt.KeepHistory}
 	if err := st.AddSource(src); err != nil {
 		return nil, nil, err
 	}
