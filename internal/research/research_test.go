@@ -557,6 +557,57 @@ func TestMergePapersJoinsBridgedEntries(t *testing.T) {
 	}
 }
 
+func TestMergePapersByTitle(t *testing.T) {
+	by := func(name string) []model.Author { return []model.Author{{Name: name}} }
+	for name, tc := range map[string]struct {
+		a, b model.Paper
+		want int
+	}{
+		"different DOIs": {
+			model.Paper{DOI: "10.1/a", Year: 2001, Authors: by("Ann Lee")},
+			model.Paper{DOI: "10.1/b", Year: 2001, Authors: by("Ann Lee"), ArxivID: "2401.00002", Abstract: "b"}, 2},
+		"different arXiv IDs":              {model.Paper{ArxivID: "2401.00001", Year: 2024}, model.Paper{ArxivID: "2401.00002", Year: 2024}, 2},
+		"same year, different authors":     {model.Paper{DOI: "10.1/a", Year: 2001, Authors: by("Ann Lee")}, model.Paper{OpenAlexID: "W12345", Year: 2001, Authors: by("Bo Ray")}, 2},
+		"same author, years apart":         {model.Paper{DOI: "10.1/a", Year: 2001, Authors: by("Ann Lee")}, model.Paper{OpenAlexID: "W12345", Year: 2015, Authors: by("Ann Lee")}, 2},
+		"nothing to compare":               {model.Paper{DOI: "10.1/a"}, model.Paper{OpenAlexID: "W12345"}, 2},
+		"preprint and published version":   {model.Paper{DOI: "10.1/a", Year: 2019, Authors: by("Ann Lee")}, model.Paper{DOI: "10.48550/arXiv.1706.00001", ArxivID: "1706.00001", Year: 2017, Authors: by("A. Lee")}, 1},
+		"same year, one without authors":   {model.Paper{DOI: "10.1/a", Year: 2001, Authors: by("Ann Lee")}, model.Paper{OpenAlexID: "W12345", Year: 2001}, 1},
+		"surname first, accents, initials": {model.Paper{DOI: "10.1/a", Authors: by("Müller, Jörg")}, model.Paper{OpenAlexID: "W12345", Authors: by("J. Muller")}, 1},
+		"surname before initial":           {model.Paper{DOI: "10.1/a", Authors: by("Lovelace A")}, model.Paper{OpenAlexID: "W12345", Authors: by("A. Smith")}, 2},
+	} {
+		tc.a.Title, tc.b.Title = "Introduction", "Introduction."
+		for _, lists := range []map[string][]*model.Paper{
+			{"s2": {&tc.a}, "openalex": {&tc.b}},
+			{"s2": {&tc.b}, "openalex": {&tc.a}},
+			{"s2": {&tc.a, &tc.b}},
+		} {
+			if got := mergePapers(lists, AllSources, 10); len(got) != tc.want {
+				t.Errorf("%s: %d papers, want %d", name, len(got), tc.want)
+			}
+		}
+	}
+
+	// A third source joins the right one of two papers that share a title.
+	got := mergePapers(map[string][]*model.Paper{
+		"s2":       {{Title: "Introduction", DOI: "10.1/a", Year: 2001, Authors: by("Ann Lee")}, {Title: "Introduction", DOI: "10.1/b", Year: 2010, Authors: by("Bo Ray")}},
+		"openalex": {{Title: "Introduction", OpenAlexID: "W12345", Year: 2010, Authors: by("B. Ray"), Abstract: "Ray's abstract"}},
+	}, AllSources, 10)
+	if len(got) != 2 || got[0].DOI != "10.1/b" || got[0].Abstract != "Ray's abstract" || got[1].Abstract != "" || got[1].OpenAlexID != "" {
+		t.Errorf("third source: %+v, %+v", got[0], got[len(got)-1])
+	}
+
+	// A record that links two entries by identifier still folds them, including
+	// by a DOI that the merged record does not keep.
+	got = mergePapers(map[string][]*model.Paper{
+		"s2":       {{Title: "One name", DOI: "10.1/a", ArxivID: "1706.00001"}},
+		"openalex": {{Title: "Another name", DOI: "10.48550/arxiv.1706.00001", ArxivID: "1706.00001"}},
+		"arxiv":    {{Title: "A third name", DOI: "10.48550/arxiv.1706.00001"}},
+	}, AllSources, 10)
+	if len(got) != 1 {
+		t.Errorf("linked records: %d papers, want 1", len(got))
+	}
+}
+
 func TestPaperDetailsFetchesMissingAbstractOnce(t *testing.T) {
 	fb := newFakeBackends(t)
 	svc, st := newTestService(t, fb, "")

@@ -8,9 +8,11 @@
 
 ## Search and caching behavior
 
-Search merges and de-duplicates results by DOI / arXiv ID / S2 ID / OpenAlex ID
-/ normalized title, re-ranks them with weighted reciprocal-rank scores and warns
-(without failing) when one source is unavailable.
+Search merges and de-duplicates results by DOI / arXiv ID / S2 ID / OpenAlex ID.
+Records with the same title are merged too, unless their DOIs or arXiv IDs conflict,
+their first authors differ or their years are far apart. Search re-ranks results
+with weighted reciprocal-rank scores and warns (without failing) when one source is
+unavailable.
 
 Responses are cached in SQLite (`search` 24 h, papers 7 d, citation lists 72 h);
 `--fresh` bypasses the cache.

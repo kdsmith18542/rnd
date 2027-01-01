@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Searches no longer combine different papers that share a title, such as
+  "Introduction". Records are matched by title only when their DOIs and arXiv IDs do
+  not conflict and the first author, or the year if authors are missing, agrees.
+  Papers that were combined before stay that way, so check saved papers with
+  generic titles.
 - In long sessions the analyst always receives your latest message word for word,
   and keeps the results of the tool calls it is working on. Results too large for
   the model's context are shortened with a note instead of being left out.
