@@ -289,7 +289,7 @@ func TestSearchPartialFailure(t *testing.T) {
 
 func TestGetPaperRoutes(t *testing.T) {
 	fb := newFakeBackends(t)
-	svc, _ := newTestService(t, fb, "")
+	svc, st := newTestService(t, fb, "")
 
 	// Without an S2 key, DOI lookups go to OpenAlex first and never touch S2.
 	p, err := svc.GetPaper(context.Background(), "10.1000/shared", true)
@@ -310,10 +310,29 @@ func TestGetPaperRoutes(t *testing.T) {
 	if fb.oaCount.Load() != oan {
 		t.Fatal("expected GetPaper to use the store/cache")
 	}
-	// Title-like query falls back to a search and returns the best hit.
-	best, err := svc.GetPaper(context.Background(), "OpenAlex Only Paper", false)
-	if err != nil || best.ID != "doi:10.2000/b" {
-		t.Fatalf("best hit = %+v, %v", best, err)
+	// Only ResolveTitle searches by title; it leaves identifiers alone.
+	if id, err := svc.ResolveTitle(context.Background(), "OpenAlex Only Paper", false); err != nil || id != "doi:10.2000/b" {
+		t.Fatalf("title = %q, %v", id, err)
+	}
+	if id, err := svc.ResolveTitle(context.Background(), "arXiv:2401.99999", false); err != nil || id != "arXiv:2401.99999" {
+		t.Fatalf("identifier = %q, %v", id, err)
+	}
+	for _, ref := range []string{"vaswani-2017-attention", "OpenAlex Only Paper", "title:0123456789ab"} {
+		for _, fresh := range []bool{false, true} {
+			if p, err := svc.GetPaper(context.Background(), ref, fresh); !errors.Is(err, ErrUnsupported) {
+				t.Errorf("GetPaper(%q, %v) = %+v, %v; want an unsupported error", ref, fresh, p, err)
+			}
+		}
+	}
+	// A stored paper without any identifier stays reachable by its own ID.
+	id, err := st.SavePaper(&model.Paper{Title: "No identifiers"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fresh := range []bool{false, true} {
+		if p, err := svc.GetPaper(context.Background(), id, fresh); err != nil || p.Title != "No identifiers" {
+			t.Errorf("GetPaper(%q, %v) = %+v, %v", id, fresh, p, err)
+		}
 	}
 	// Unsupported URL is rejected.
 	if _, err := svc.GetPaper(context.Background(), "https://example.org/paper", false); err == nil {
@@ -535,6 +554,57 @@ func TestMergePapersJoinsBridgedEntries(t *testing.T) {
 	got := mergePapers(lists, AllSources, 10)
 	if len(got) != 2 || got[0].DOI != "10.1/x" || got[0].ArxivID != "2401.00009" {
 		t.Fatalf("merged = %+v", got)
+	}
+}
+
+func TestMergePapersByTitle(t *testing.T) {
+	by := func(name string) []model.Author { return []model.Author{{Name: name}} }
+	for name, tc := range map[string]struct {
+		a, b model.Paper
+		want int
+	}{
+		"different DOIs": {
+			model.Paper{DOI: "10.1/a", Year: 2001, Authors: by("Ann Lee")},
+			model.Paper{DOI: "10.1/b", Year: 2001, Authors: by("Ann Lee"), ArxivID: "2401.00002", Abstract: "b"}, 2},
+		"different arXiv IDs":              {model.Paper{ArxivID: "2401.00001", Year: 2024}, model.Paper{ArxivID: "2401.00002", Year: 2024}, 2},
+		"same year, different authors":     {model.Paper{DOI: "10.1/a", Year: 2001, Authors: by("Ann Lee")}, model.Paper{OpenAlexID: "W12345", Year: 2001, Authors: by("Bo Ray")}, 2},
+		"same author, years apart":         {model.Paper{DOI: "10.1/a", Year: 2001, Authors: by("Ann Lee")}, model.Paper{OpenAlexID: "W12345", Year: 2015, Authors: by("Ann Lee")}, 2},
+		"nothing to compare":               {model.Paper{DOI: "10.1/a"}, model.Paper{OpenAlexID: "W12345"}, 2},
+		"preprint and published version":   {model.Paper{DOI: "10.1/a", Year: 2019, Authors: by("Ann Lee")}, model.Paper{DOI: "10.48550/arXiv.1706.00001", ArxivID: "1706.00001", Year: 2017, Authors: by("A. Lee")}, 1},
+		"same year, one without authors":   {model.Paper{DOI: "10.1/a", Year: 2001, Authors: by("Ann Lee")}, model.Paper{OpenAlexID: "W12345", Year: 2001}, 1},
+		"surname first, accents, initials": {model.Paper{DOI: "10.1/a", Authors: by("Müller, Jörg")}, model.Paper{OpenAlexID: "W12345", Authors: by("J. Muller")}, 1},
+		"surname before initial":           {model.Paper{DOI: "10.1/a", Authors: by("Lovelace A")}, model.Paper{OpenAlexID: "W12345", Authors: by("A. Smith")}, 2},
+	} {
+		tc.a.Title, tc.b.Title = "Introduction", "Introduction."
+		for _, lists := range []map[string][]*model.Paper{
+			{"s2": {&tc.a}, "openalex": {&tc.b}},
+			{"s2": {&tc.b}, "openalex": {&tc.a}},
+			{"s2": {&tc.a, &tc.b}},
+		} {
+			if got := mergePapers(lists, AllSources, 10); len(got) != tc.want {
+				t.Errorf("%s: %d papers, want %d", name, len(got), tc.want)
+			}
+		}
+	}
+
+	// A third source joins the right one of two papers that share a title.
+	got := mergePapers(map[string][]*model.Paper{
+		"s2":       {{Title: "Introduction", DOI: "10.1/a", Year: 2001, Authors: by("Ann Lee")}, {Title: "Introduction", DOI: "10.1/b", Year: 2010, Authors: by("Bo Ray")}},
+		"openalex": {{Title: "Introduction", OpenAlexID: "W12345", Year: 2010, Authors: by("B. Ray"), Abstract: "Ray's abstract"}},
+	}, AllSources, 10)
+	if len(got) != 2 || got[0].DOI != "10.1/b" || got[0].Abstract != "Ray's abstract" || got[1].Abstract != "" || got[1].OpenAlexID != "" {
+		t.Errorf("third source: %+v, %+v", got[0], got[len(got)-1])
+	}
+
+	// A record that links two entries by identifier still folds them, including
+	// by a DOI that the merged record does not keep.
+	got = mergePapers(map[string][]*model.Paper{
+		"s2":       {{Title: "One name", DOI: "10.1/a", ArxivID: "1706.00001"}},
+		"openalex": {{Title: "Another name", DOI: "10.48550/arxiv.1706.00001", ArxivID: "1706.00001"}},
+		"arxiv":    {{Title: "A third name", DOI: "10.48550/arxiv.1706.00001"}},
+	}, AllSources, 10)
+	if len(got) != 1 {
+		t.Errorf("linked records: %d papers, want 1", len(got))
 	}
 }
 

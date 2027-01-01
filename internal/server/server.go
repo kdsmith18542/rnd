@@ -5,10 +5,7 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/subtle"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +21,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kdsmith18542/rnd/internal/agent"
@@ -50,14 +48,15 @@ type App struct {
 	// AllowedHosts lists extra host names accepted in the Host header (IP
 	// literals, localhost and this machine's own name are always accepted).
 	AllowedHosts []string
+
+	codeMu sync.Mutex
+	codes  map[string]accessCode
 }
 
 func NewApp(cfg *config.Manager, st *store.Store, rs *research.Service, reg *llm.Registry, hub *events.Hub, runner *agent.Runner) *App {
-	b := make([]byte, 24)
-	_, _ = rand.Read(b)
 	return &App{
 		Cfg: cfg, Store: st, Research: rs, Registry: reg, Hub: hub, Runner: runner,
-		Token: hex.EncodeToString(b),
+		Token: randomHex(24),
 	}
 }
 
@@ -87,8 +86,8 @@ func (a *App) middleware(next http.Handler) http.Handler {
 				writeErr(w, http.StatusForbidden, "forbidden: cross-origin request")
 				return
 			}
-			if !a.NoAuth && !a.authorized(r) {
-				writeErr(w, http.StatusUnauthorized, "unauthorized: missing or invalid token")
+			if !a.NoAuth && r.URL.Path != redeemPath && !a.authorized(r) {
+				writeErr(w, http.StatusUnauthorized, "unauthorized: open rnd from the link printed in its terminal (missing or invalid token)")
 				return
 			}
 		}
@@ -107,7 +106,7 @@ func hostnameOnly(hostport string) string {
 
 // hostAllowed guards against DNS rebinding: a web page whose domain is
 // re-pointed at 127.0.0.1 would otherwise be same-origin with this server and
-// could read the API token out of the index page. Such requests always carry
+// could call this server as if it were local. Such requests always carry
 // the attacker's domain name, so only known names and IP literals are served.
 func (a *App) hostAllowed(hostport string) bool {
 	h := hostnameOnly(hostport)
@@ -205,24 +204,13 @@ func (a *App) serveIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "UI assets are not built. Run `make build` and rebuild rnd.", http.StatusInternalServerError)
 		return
 	}
-	token := ""
-	if !a.NoAuth {
-		token = a.Token
-	}
-	tokenJSON, _ := json.Marshal(token)
-	bootstrap := "window.__RND_TOKEN__=" + string(tokenJSON) + ";"
-	nonceBytes := make([]byte, 16)
-	_, _ = rand.Read(nonceBytes)
-	nonce := base64.StdEncoding.EncodeToString(nonceBytes)
-	html := strings.Replace(string(raw), "/*__RND_BOOTSTRAP__*/", bootstrap, 1)
-	html = strings.ReplaceAll(html, "__RND_NONCE__", nonce)
-	csp := "default-src 'self'; script-src 'self' 'nonce-" + nonce + "'; " +
+	csp := "default-src 'self'; script-src 'self'; " +
 		"style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; " +
 		"connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 	w.Header().Set("Content-Security-Policy", csp)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write([]byte(html))
+	_, _ = w.Write(raw)
 }
 
 // ---- helpers ----

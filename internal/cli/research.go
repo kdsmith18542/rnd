@@ -167,6 +167,10 @@ func newPaperCmd() *cobra.Command {
 			return withRuntime(func(rt *Runtime) error {
 				ctx, cancel := context.WithTimeout(cmd.Context(), 70*time.Second)
 				defer cancel()
+				ref, err := rt.Research.ResolveTitle(ctx, ref, fresh)
+				if err != nil {
+					return err
+				}
 				p, err := rt.Research.PaperDetails(ctx, ref, fresh)
 				if err != nil {
 					return err
@@ -226,8 +230,11 @@ func newRelatedCmd(use, short, kind string) *cobra.Command {
 			return withRuntime(func(rt *Runtime) error {
 				ctx, cancel := context.WithTimeout(cmd.Context(), 70*time.Second)
 				defer cancel()
+				ref, err := rt.Research.ResolveTitle(ctx, ref, fresh)
+				if err != nil {
+					return err
+				}
 				var res *research.RelatedResult
-				var err error
 				if kind == "citations" {
 					res, err = rt.Research.Citations(ctx, ref, limit, offset, fresh)
 				} else {
@@ -280,7 +287,11 @@ func newRecommendCmd() *cobra.Command {
 			return withRuntime(func(rt *Runtime) error {
 				ctx, cancel := context.WithTimeout(cmd.Context(), 70*time.Second)
 				defer cancel()
-				res, err := rt.Research.Recommend(ctx, args[0], limit, fresh)
+				ref, err := rt.Research.ResolveTitle(ctx, args[0], fresh)
+				if err != nil {
+					return err
+				}
+				res, err := rt.Research.Recommend(ctx, ref, limit, fresh)
 				if err != nil {
 					return err
 				}
@@ -324,8 +335,12 @@ func newPDFCmd() *cobra.Command {
 			return withRuntime(func(rt *Runtime) error {
 				ctx, cancel := context.WithTimeout(cmd.Context(), 200*time.Second)
 				defer cancel()
+				ref, err := rt.Research.ResolveTitle(ctx, args[0], fresh)
+				if err != nil {
+					return err
+				}
 				if textOnly {
-					ft, err := rt.Research.FullText(ctx, args[0], fresh)
+					ft, err := rt.Research.FullText(ctx, ref, fresh)
 					if err != nil {
 						return err
 					}
@@ -341,7 +356,7 @@ func newPDFCmd() *cobra.Command {
 					fmt.Fprintln(cmd.OutOrStdout(), ft.Text)
 					return nil
 				}
-				path, p, err := rt.Research.DownloadPDF(ctx, args[0], outPath, fresh)
+				path, p, err := rt.Research.DownloadPDF(ctx, ref, outPath, fresh)
 				if err != nil {
 					return err
 				}

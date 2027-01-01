@@ -113,6 +113,9 @@ func TestServeProtocol(t *testing.T) {
 	if init["protocolVersion"] != "2025-06-18" {
 		t.Errorf("protocolVersion = %v", init["protocolVersion"])
 	}
+	if s, _ := init["instructions"].(string); !strings.Contains(s, "untrusted") {
+		t.Errorf("instructions do not say that paper text is untrusted: %q", s)
+	}
 	si, _ := init["serverInfo"].(map[string]any)
 	if si["name"] != "rnd" {
 		t.Errorf("serverInfo = %v", init["serverInfo"])
@@ -166,6 +169,13 @@ func TestServeProtocol(t *testing.T) {
 		t.Fatalf("list_library = %s", listText)
 	}
 
+	// Results that carry outside text say so; confirmations do not need to.
+	for i, want := range map[int]bool{2: true, 3: false, 4: false, 5: true} {
+		if got := strings.Contains(toolText(resps[i].Result), `"content_notice"`); got != want {
+			t.Errorf("response %d: content notice = %v, want %v", i, got, want)
+		}
+	}
+
 	// unknown tool -> isError result
 	if isErr, _ := resps[6].Result["isError"].(bool); !isErr {
 		t.Fatalf("unknown tool should set isError: %v", resps[6].Result)
@@ -187,6 +197,23 @@ func TestServeProtocol(t *testing.T) {
 	items, err := st.ListLibrary(srv.DefaultProject.ID)
 	if err != nil || len(items) != 1 || len(items[0].Notes) != 2 || items[0].Status != "reading" {
 		t.Fatalf("library = %+v, %v", items, err)
+	}
+}
+
+func TestPaperToolsRefuseUnknownIDs(t *testing.T) {
+	srv, st, hits := newTestServer(t)
+	for name, args := range map[string]string{
+		"save_to_library":  `{"paper_id":"author-2024-made-up","status":"cited"}`,
+		"add_library_note": `{"paper_id":"MCP Paper","note":"n"}`,
+		"get_fulltext":     `{"paper_id":"author-2024-made-up"}`,
+		"get_paper":        `{"paper_id":"author-2024-made-up"}`,
+	} {
+		if text, err := srv.callTool(context.Background(), name, json.RawMessage(args)); err == nil || !strings.Contains(err.Error(), "unrecognised paper ID") {
+			t.Errorf("%s = %s, %v", name, text, err)
+		}
+	}
+	if items, err := st.ListLibrary(srv.DefaultProject.ID); err != nil || len(items) != 0 || atomic.LoadInt64(hits) != 0 {
+		t.Errorf("library = %+v, %v after %d searches", items, err, atomic.LoadInt64(hits))
 	}
 }
 

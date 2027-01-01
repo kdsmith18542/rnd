@@ -49,6 +49,9 @@ cd rnd_0.3.4_linux_amd64
 ./rnd gui
 ```
 
+`rnd gui` opens the workbench in your browser. It also prints a link that signs in
+one other browser; a new link is printed after each use.
+
 Optional tools improve the experience: `pdftotext` (poppler-utils) for PDF full
 text, `rg` (ripgrep) for faster project search, and `git` for repository
 metadata. `rnd doctor` checks your setup.
@@ -99,20 +102,25 @@ models exercise the research tools, library and document pipeline offline.
 
 - `rnd gui` serves on `http://127.0.0.1:8765` by default and falls back to a free
   port if 8765 is busy.
-- A per-run local API token is injected into the UI page; every `/api/*` request
-  needs it (use `--no-auth` only for local development). Requests with an
-  unknown `Host` or foreign `Origin` are refused, and HTML responses carry a
-  nonce-based Content-Security-Policy.
+- Every `/api/*` request needs a per-run token (use `--no-auth` only for local
+  development). A browser gets it from a one-time link that rnd opens or prints in
+  its terminal, and keeps it until rnd stops. Requests with an unknown `Host` or
+  foreign `Origin` are refused, and HTML responses carry a strict
+  Content-Security-Policy.
+- With any other `--host`, devices on your network can reach the server. They still
+  need a link to sign in, but traffic is not encrypted, so use this only on a
+  network you trust.
 - API keys are stored in `~/.config/rnd/config.json` with mode `0600` (or
   supplied through environment variables, which override the file without being
   written to it). The HTTP API returns only `*_set` flags and masked hints, never
-  raw keys.
+  raw keys. A saved key is only sent to the address it was saved for: changing a
+  provider's base URL in Settings asks for the key again.
 - Runtime data stays under `~/.local/share/rnd/`; nothing is sent anywhere except
   the configured research sources and model providers. No telemetry.
 - The analyst cannot read secret files such as `.env`, or files git ignores (see
   [private files](docs/ANALYST.md#private-files)).
-- The token is not a barrier against other programs on the same machine: they
-  can load the UI page and read it.
+- The token does not protect against programs running under your own user account:
+  they can read the config file and your browser's data.
 
 Please report security issues privately — see [SECURITY.md](SECURITY.md).
 

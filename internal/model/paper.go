@@ -269,3 +269,14 @@ func NormalizeRef(ref string) string {
 	}
 	return ref
 }
+
+// IsIdentifier reports whether a reference normalised by NormalizeRef names a
+// paper or URL, rather than being free text.
+func IsIdentifier(norm string) bool {
+	for _, p := range []string{"doi:", "arxiv:", "openalex:", "s2:", "corpusid:", "pubmed:", "url:"} {
+		if strings.HasPrefix(norm, p) {
+			return true
+		}
+	}
+	return false
+}

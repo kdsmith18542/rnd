@@ -1,10 +1,4 @@
-declare global {
-  interface Window {
-    __RND_TOKEN__?: string;
-  }
-}
-
-const TOKEN: string = (typeof window !== 'undefined' && window.__RND_TOKEN__) || '';
+import { authToken } from './auth';
 
 export class ApiError extends Error {
   status: number;
@@ -22,7 +16,8 @@ export function errorMessage(err: unknown): string {
 
 /** Authorization header for API requests (empty when the server runs with --no-auth). */
 export function authHeaders(): Record<string, string> {
-  return TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {};
+  const token = authToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 interface ApiOptions {
@@ -60,7 +55,8 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
 
 /** Builds a URL for endpoints that are opened directly by the browser (downloads). */
 export function apiURL(path: string): string {
-  if (!TOKEN) return path;
+  const token = authToken();
+  if (!token) return path;
   const sep = path.includes('?') ? '&' : '?';
-  return `${path}${sep}token=${encodeURIComponent(TOKEN)}`;
+  return `${path}${sep}token=${encodeURIComponent(token)}`;
 }
