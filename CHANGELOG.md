@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   export. The web UI asks before replacing it, `rnd doc export` needs `--force`, and
   the HTTP API answers `409` unless `overwrite` is set. `-o` still replaces the file
   you name.
+- The MCP tool `get_fulltext` returns excerpts as objects with `page` and `text` instead
+  of plain strings, and adds `pages`.
 
 ### Fixed
 
@@ -67,6 +69,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rnd mcp` runs research calls side by side and honours cancellations, so one slow
   paper no longer blocks a coding agent's other requests. Responses can arrive in a
   different order than the requests; clients match them by ID.
+- A reply that the model could not finish because of its output limit ends with a note
+  saying so.
+- `project_search` counts all matching lines instead of at most 10 per file, says when it
+  lists only some of them, and spreads a limited list over the files.
+- BibTeX export: `~`, `^` and `\` appear as typed instead of as accents and line breaks,
+  and a single `{` or `}` in a title or link no longer breaks the entry.
+- Failed tool calls in the Analyst tab are still marked as failed after a reload.
+- Styles inside a document or reply no longer change the look of the page.
+- Requests to providers and research sources carry the real rnd version.
 
 ## [0.3.4] - 2026-12-31
 

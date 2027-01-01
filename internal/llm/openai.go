@@ -268,7 +268,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, h ChatHandle
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("Accept", "text/event-stream")
-		httpReq.Header.Set("User-Agent", "rnd/0.1")
+		httpReq.Header.Set("User-Agent", userAgent)
 		httpReq.Header.Set("Authorization", "Bearer "+key)
 		if p.headersFn != nil {
 			for k, v := range p.headersFn(c, req.SessionID) {
@@ -682,7 +682,7 @@ func (p *OpenAIProvider) Models(ctx context.Context) ([]model.ModelInfo, error) 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil)
 		if err == nil {
 			req.Header.Set("Accept", "application/json")
-			req.Header.Set("User-Agent", "rnd/0.1")
+			req.Header.Set("User-Agent", userAgent)
 			if key != "" {
 				req.Header.Set("Authorization", "Bearer "+key)
 			}

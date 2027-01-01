@@ -85,6 +85,11 @@ export function authorsLine(p: Paper): string {
   return names.join(', ') + (a.length > 4 ? ' et al.' : '');
 }
 
+/** Outcome of a stored tool result. The analyst stores a failed call as "Error: ...". */
+export function toolResultStatus(content: string): 'done' | 'error' {
+  return content.startsWith('Error: ') ? 'error' : 'done';
+}
+
 export function samePaper(a: Paper, b: Paper): boolean {
   if (a.id === b.id) return true;
   const eq = (x?: string, y?: string) => !!x && !!y && x.toLowerCase() === y.toLowerCase();

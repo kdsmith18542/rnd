@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -559,5 +562,33 @@ func TestServeStopsWhenOutputFails(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve kept running")
+	}
+}
+
+func TestFullTextExcerptsCarryPageNumbers(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	id, err := st.SavePaper(&model.Paper{Title: "Paged", ArxivID: "2401.00099"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Text extracted earlier is cached under the paper's ID.
+	sum := sha1.Sum([]byte(id))
+	cached := filepath.Join(os.Getenv("RND_DATA_DIR"), "fulltext", fmt.Sprintf("arxiv_2401.00099_%x.txt", sum[:4]))
+	if err := os.MkdirAll(filepath.Dir(cached), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cached, []byte("Nothing of interest here.\n\fThe zebra result is reported on this page, with enough words to stand alone.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	text, err := srv.callTool(context.Background(), "get_fulltext", json.RawMessage(`{"paper_id":"arxiv:2401.00099","query":"zebra"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Pages    int                    `json:"pages"`
+		Excerpts []research.PageExcerpt `json:"excerpts"`
+	}
+	if err := json.Unmarshal([]byte(text), &got); err != nil || got.Pages != 2 || len(got.Excerpts) != 1 || got.Excerpts[0].Page != 2 || !strings.Contains(got.Excerpts[0].Text, "zebra") {
+		t.Fatalf("full text = %s, %v", text, err)
 	}
 }

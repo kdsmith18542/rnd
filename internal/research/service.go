@@ -18,6 +18,7 @@ import (
 	"github.com/kdsmith18542/rnd/internal/config"
 	"github.com/kdsmith18542/rnd/internal/model"
 	"github.com/kdsmith18542/rnd/internal/store"
+	"github.com/kdsmith18542/rnd/internal/version"
 )
 
 const (
@@ -26,9 +27,9 @@ const (
 	DefaultOpenAlexBaseURL = "https://api.openalex.org"
 	DefaultArxivBaseURL    = "https://export.arxiv.org/api"
 	DefaultArxivPDFBaseURL = "https://arxiv.org/pdf"
-
-	userAgent = "rnd/0.1 (research workbench; https://github.com/kdsmith18542/rnd)"
 )
+
+var userAgent = "rnd/" + version.Version + " (research workbench; https://github.com/kdsmith18542/rnd)"
 
 var (
 	ErrNotFound    = errors.New("not found")

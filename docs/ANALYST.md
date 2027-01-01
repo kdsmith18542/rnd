@@ -105,4 +105,5 @@ Chat completions use streaming SSE. If a provider rejects `stream_options`, the
 request is retried without it, and non-streaming JSON responses are also
 accepted. A request is stopped with an error when the provider sends nothing for
 5 minutes; a slow reply that keeps arriving is not. The Stop button cancels the in-flight request; an interrupted run
-leaves the prompt in history.
+leaves the prompt in history. A reply that ends because the model reached its output
+limit says so at the end.

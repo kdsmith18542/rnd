@@ -15,6 +15,7 @@ import (
 
 	"github.com/kdsmith18542/rnd/internal/config"
 	"github.com/kdsmith18542/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/version"
 )
 
 func testConfig(t *testing.T, mutate func(*config.Config)) *config.Manager {
@@ -38,7 +39,7 @@ func testConfig(t *testing.T, mutate func(*config.Config)) *config.Manager {
 
 func TestOpenAIStreamingToolCallsAndHeaders(t *testing.T) {
 	var mu sync.Mutex
-	var gotAuth, gotSession string
+	var gotAuth, gotSession, gotAgent string
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/chat/completions" {
@@ -50,6 +51,7 @@ func TestOpenAIStreamingToolCallsAndHeaders(t *testing.T) {
 		mu.Lock()
 		gotAuth = r.Header.Get("Authorization")
 		gotSession = r.Header.Get("x-opencode-session")
+		gotAgent = r.Header.Get("User-Agent")
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		fl, _ := w.(http.Flusher)
@@ -109,8 +111,8 @@ func TestOpenAIStreamingToolCallsAndHeaders(t *testing.T) {
 	if res.FinishReason != "tool_calls" || res.Usage.PromptTokens != 11 || res.Usage.CompletionTokens != 7 || res.Usage.TotalTokens != 18 || res.Usage.ReasoningTokens != 3 || res.Usage.Cost != 0.0123 {
 		t.Fatalf("result meta = finish %q usage %+v", res.FinishReason, res.Usage)
 	}
-	if gotAuth != "Bearer oc-key" || gotSession != "ses_123" {
-		t.Fatalf("headers: auth=%q session=%q", gotAuth, gotSession)
+	if gotAuth != "Bearer oc-key" || gotSession != "ses_123" || gotAgent != "rnd/"+version.Version {
+		t.Fatalf("headers: auth=%q session=%q agent=%q", gotAuth, gotSession, gotAgent)
 	}
 	if gotBody["stream"] != true || gotBody["model"] != "kimi-k3" {
 		t.Fatalf("body = %v", gotBody)

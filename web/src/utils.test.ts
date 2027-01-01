@@ -14,6 +14,7 @@ import {
   shortModel,
   sourceLabel,
   timeAgo,
+  toolResultStatus,
 } from './utils';
 
 function paper(overrides: Partial<Paper> = {}): Paper {
@@ -119,5 +120,14 @@ describe('paper helpers', () => {
     expect(samePaper(paper({ openalex_id: 'W123' }), paper({ openalex_id: 'w123' }))).toBe(true);
     expect(samePaper(paper({ id: 'a', doi: '10.1/a' }), paper({ id: 'b', doi: '10.1/b' }))).toBe(false);
     expect(samePaper(paper({ id: 'a', doi: '' }), paper({ id: 'b', doi: '' }))).toBe(false);
+  });
+});
+
+describe('toolResultStatus', () => {
+  it('recognises failed calls by their stored text', () => {
+    expect(toolResultStatus('Error: paper not found')).toBe('error');
+    expect(toolResultStatus('{"note":"Error: in a quote"}')).toBe('done');
+    expect(toolResultStatus('Errors.md (lines 1-2 of 2)')).toBe('done');
+    expect(toolResultStatus('')).toBe('done');
   });
 });

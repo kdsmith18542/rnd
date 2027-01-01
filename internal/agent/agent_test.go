@@ -1098,3 +1098,49 @@ func TestGitHubProjectContextTools(t *testing.T) {
 		t.Errorf("missing repo error = %v", err)
 	}
 }
+
+func TestReplyCutOffAtTheOutputLimitSaysSo(t *testing.T) {
+	for reason, want := range map[string]string{"length": "Half an ans\n\n" + cutOffNotice, "stop": "Half an ans"} {
+		env := newTestEnv(t)
+		env.prov.script = []*llm.ChatResult{{Content: "Half an ans", FinishReason: reason}}
+		sess := &model.Session{ProjectID: env.project.ID, Title: "t", Model: env.prov.id + "/chat"}
+		if err := env.store.CreateSession(sess); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.runner.Run(context.Background(), sess.ID, "explain"); err != nil {
+			t.Fatal(err)
+		}
+		msgs, err := env.store.ListMessages(sess.ID, 0)
+		if err != nil || len(msgs) != 2 || msgs[1].Content != want {
+			t.Errorf("%s: messages = %+v, %v", reason, msgs, err)
+		}
+	}
+}
+
+func TestProjectSearchReportsWhatItLeavesOut(t *testing.T) {
+	eachSearchBackend(t, func(t *testing.T) {
+		root := t.TempDir()
+		put(t, root, "a.md", strings.Repeat("zebra\n", 50))
+		put(t, root, "b.md", "zebra in b\n")
+		search := func(args string) map[string]any {
+			t.Helper()
+			out, err := runTool(t, root, "project_search", args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var m map[string]any
+			if err := json.Unmarshal([]byte(out), &m); err != nil {
+				t.Fatal(err)
+			}
+			return m
+		}
+		if m := search(`{"pattern":"zebra","max_results":60}`); m["count"] != 51.0 || m["total_matches"] != 51.0 || m["truncated"] != nil {
+			t.Errorf("all matches = %v", m)
+		}
+		// A file with many matches must not crowd out the others.
+		m := search(`{"pattern":"zebra","max_results":10}`)
+		if m["count"] != 10.0 || m["total_matches"] != 51.0 || m["truncated"] != true || !strings.Contains(fmt.Sprint(m["lines"]), "b.md:1:zebra in b") {
+			t.Errorf("limited = %v", m)
+		}
+	})
+}

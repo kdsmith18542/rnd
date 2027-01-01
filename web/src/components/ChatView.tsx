@@ -18,7 +18,7 @@ import { api, errorMessage } from '../api';
 import { onRndEvent } from '../events';
 import type { Message, ModelInfo, Project, ProviderStatus, PublicConfig, Session, ToolCall } from '../types';
 import Markdown from './Markdown';
-import { fmtContext, fmtNum, providerLabel, shortModel, timeAgo } from '../utils';
+import { fmtContext, fmtNum, providerLabel, shortModel, timeAgo, toolResultStatus } from '../utils';
 
 interface Props {
   project: Project;
@@ -92,7 +92,7 @@ function prettyArgs(raw: string): string {
 
 function ToolCard({ call, result, live }: { call: ToolCall; result?: Message; live?: LiveTool }) {
   const [open, setOpen] = useState(false);
-  const status: 'running' | 'done' | 'error' = live?.status || (result ? 'done' : 'running');
+  const status: 'running' | 'done' | 'error' = live?.status || (result ? toolResultStatus(result.content || '') : 'running');
   let args: any = null;
   try {
     args = JSON.parse(call.arguments || '{}');
@@ -374,7 +374,7 @@ export default function ChatView({ project, models, modelsLoading, config, provi
               return {
                 ...prev,
                 [cid]: {
-                  status: cur?.status === 'running' ? 'running' : cur?.status || 'done',
+                  status: cur?.status || toolResultStatus(msg.content || ''),
                   output: msg.content || '',
                   summary: cur?.summary,
                 },

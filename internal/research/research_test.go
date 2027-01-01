@@ -390,12 +390,12 @@ func TestRelatedAndRecommendFallBackToOpenAlex(t *testing.T) {
 
 func TestExcerptsAndTruncate(t *testing.T) {
 	text := "Intro paragraph about compilers.\n\nRetrieval augmented generation improves code generation by fetching evidence. This paragraph has both terms.\n\nAnother paragraph mentions retrieval only.\n\n12\n\nFinal retrieval augmented generation note."
-	ex := FindExcerpts(text, "retrieval augmented generation", 2)
+	ex := FindPageExcerpts(text, "retrieval augmented generation", 2)
 	if len(ex) != 2 {
 		t.Fatalf("excerpts = %v", ex)
 	}
-	if !strings.Contains(ex[0], "improves code generation") {
-		t.Fatalf("top excerpt = %q", ex[0])
+	if !strings.Contains(ex[0].Text, "improves code generation") {
+		t.Fatalf("top excerpt = %q", ex[0].Text)
 	}
 	if got := TruncateText("hello world", 5); got != "hello…" {
 		t.Fatalf("TruncateText = %q", got)
@@ -403,7 +403,7 @@ func TestExcerptsAndTruncate(t *testing.T) {
 	if got := TruncateText("hello", 10); got != "hello" {
 		t.Fatalf("TruncateText short = %q", got)
 	}
-	if len(FindExcerpts(text, "zzz", 3)) != 0 {
+	if len(FindPageExcerpts(text, "zzz", 3)) != 0 {
 		t.Fatal("expected no excerpts")
 	}
 }
@@ -705,9 +705,6 @@ func TestPageExcerpts(t *testing.T) {
 	}
 	if ex[1].Page != 2 || !strings.Contains(ex[1].Text, "acceptance rates") {
 		t.Errorf("excerpt 1 = %+v", ex[1])
-	}
-	if flat := FindExcerpts(text, "retrieval augmented generation", 2); len(flat) != 2 || flat[0] != ex[0].Text || flat[1] != ex[1].Text {
-		t.Errorf("FindExcerpts = %v", flat)
 	}
 	if got := FindPageExcerpts(text, "zzz", 3); len(got) != 0 {
 		t.Errorf("unexpected excerpts: %+v", got)

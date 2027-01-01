@@ -139,6 +139,10 @@ func (r *Runner) sessionView(sess *model.Session) *model.Session {
 	return &cp
 }
 
+// cutOffNotice ends a reply that the model did not finish. It is stored with the
+// reply, so the model also sees it when asked to continue.
+const cutOffNotice = "*[This reply is incomplete: the model reached its output limit. Ask it to continue.]*"
+
 func titleFromPrompt(p string) string {
 	line := strings.TrimSpace(strings.SplitN(p, "\n", 2)[0])
 	line = strings.Join(strings.Fields(line), " ")
@@ -222,6 +226,16 @@ func (r *Runner) run(ctx context.Context, sess *model.Session, prompt string) er
 				return fail(ctx.Err())
 			}
 			return fail(err)
+		}
+
+		// Without tool calls this is the final answer, so say if it is incomplete.
+		if len(res.ToolCalls) == 0 && (res.FinishReason == "length" || res.FinishReason == "max_tokens") {
+			notice := cutOffNotice
+			if strings.TrimSpace(res.Content) != "" {
+				notice = "\n\n" + notice
+			}
+			res.Content += notice
+			r.Hub.Emit("text.delta", sess.ID, project.ID, map[string]any{"delta": notice})
 		}
 
 		asst := &model.Message{
