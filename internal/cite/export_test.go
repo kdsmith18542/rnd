@@ -67,7 +67,7 @@ func TestExportBibTeX(t *testing.T) {
 	// Escaping of BibTeX special characters and URL fallback.
 	weird := &model.Paper{Title: "50% Faster & {Cheap}_Models #1 $x$ ~ ^ \\", Authors: []model.Author{{Name: "A. Author"}}, DOI: "10.1/abc"}
 	out = ExportBibTeX([]*model.Paper{weird})
-	if !strings.Contains(out, `title = {50\% Faster \& \{Cheap\}\_Models \#1 \$x\$ \~ \^ \\}`) {
+	if !strings.Contains(out, `title = {50\% Faster \& \{Cheap\}\_Models \#1 \$x\$ \textasciitilde{} \textasciicircum{} \textbackslash{}}`) {
 		t.Errorf("escaping wrong:\n%s", out)
 	}
 	if !strings.Contains(out, "url = {https://doi.org/10.1/abc}") {
@@ -124,5 +124,24 @@ func TestFirstAuthorYear(t *testing.T) {
 	}
 	if got := FirstAuthorYear(&model.Paper{Year: 2020}); got != "2020" {
 		t.Errorf("year only = %q", got)
+	}
+}
+
+func TestBibTeXBracesAlwaysPairUp(t *testing.T) {
+	out := ExportBibTeX([]*model.Paper{{
+		Title: "An open } brace {{", Abstract: "}{", Venue: "V{", Authors: []model.Author{{Name: "A }"}},
+		URL: `https://example.org/a}b{\c?x=1%20_~`, DOI: "10.1/a}b", ArxivID: "1}",
+	}})
+	if !balancedBraces(out) {
+		t.Errorf("braces do not pair up:\n%s", out)
+	}
+	for _, want := range []string{
+		`title = {An open \textbraceright{} brace \textbraceleft{}\textbraceleft{}}`,
+		`url = {https://example.org/a%7Db%7B%5Cc?x=1%20_~}`,
+		`doi = {10.1/a%7Db}`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
 	}
 }

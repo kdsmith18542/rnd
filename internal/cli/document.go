@@ -11,6 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/kdsmith18542/rnd/internal/cite"
+	"github.com/kdsmith18542/rnd/internal/export"
 	"github.com/kdsmith18542/rnd/internal/model"
 	"github.com/kdsmith18542/rnd/internal/store"
 )
@@ -133,6 +135,7 @@ func newDocumentCmd() *cobra.Command {
 					return err
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "Imported %s\n  id: %s\n  kind: %s\n  file: %s\n  bytes: %d\n  project: %s\n", doc.Title, doc.ID, doc.Kind, doc.Filename, len(doc.Content), pr.Name)
+				noteCitations(cmd, rt, doc)
 				return nil
 			})
 		},
@@ -160,6 +163,7 @@ func newDocumentCmd() *cobra.Command {
 					return err
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "Updated %s\n  id: %s\n  bytes: %d\n", doc.Title, doc.ID, len(doc.Content))
+				noteCitations(cmd, rt, doc)
 				return nil
 			})
 		},
@@ -172,6 +176,7 @@ func newDocumentCmd() *cobra.Command {
 	cmd.AddCommand(importCmd)
 
 	var exportOut string
+	var exportForce bool
 	exportCmd := &cobra.Command{
 		Use:   "export <document-id>",
 		Short: "Export a document as Markdown (default: <project>/rnd-docs/<filename>)",
@@ -190,17 +195,24 @@ func newDocumentCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				name := filepath.Base(doc.Filename)
-				if name == "." || name == "/" || name == "" {
-					name = "document.md"
-				}
 				dest := strings.TrimSpace(exportOut)
 				if dest == "" {
-					dest = filepath.Join(pr.Path, "rnd-docs", name)
-				} else if st, statErr := os.Stat(dest); statErr == nil && st.IsDir() {
-					dest = filepath.Join(dest, name)
-				} else if strings.HasSuffix(dest, string(os.PathSeparator)) {
-					dest = filepath.Join(dest, name)
+					dest, err = export.ToProject(rt.Store, pr, doc, exportForce)
+					var changed *export.ChangedError
+					var badPath *export.PathError
+					switch {
+					case errors.As(err, &changed):
+						return fmt.Errorf("%w; keep the changes with `rnd doc update %s %s`, or replace the file with --force", err, doc.ID, changed.Path)
+					case errors.As(err, &badPath):
+						return fmt.Errorf("%w; choose the destination with -o", err)
+					case err != nil:
+						return err
+					}
+					fmt.Fprintf(cmd.OutOrStdout(), "%s\n", dest)
+					return nil
+				}
+				if st, statErr := os.Stat(dest); statErr == nil && st.IsDir() || strings.HasSuffix(dest, string(os.PathSeparator)) {
+					dest = filepath.Join(dest, export.FileName(doc))
 				}
 				if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 					return err
@@ -214,6 +226,7 @@ func newDocumentCmd() *cobra.Command {
 		},
 	}
 	exportCmd.Flags().StringVarP(&exportOut, "out", "o", "", "Destination file or directory, or - for stdout (default: <project>/rnd-docs/<filename>)")
+	exportCmd.Flags().BoolVar(&exportForce, "force", false, "Replace the file in rnd-docs even if it was edited since its last export")
 	cmd.AddCommand(exportCmd)
 
 	// show (read the Markdown content without exporting a file)
@@ -252,6 +265,36 @@ func newDocumentCmd() *cobra.Command {
 	showCmd.Flags().BoolVar(&showJSON, "json", false, "Output the full document object as JSON")
 	showCmd.Flags().IntVar(&showVersion, "version", 0, "Show an earlier version (see doc history)")
 	cmd.AddCommand(showCmd)
+
+	var checkJSON bool
+	checkCmd := &cobra.Command{
+		Use:   "check <document-id>",
+		Short: "Check a document's citations against the project's library",
+		Long: "Find the papers a document cites and compare them with what rnd has stored: whether each one is\n" +
+			"saved in the project's library, and whether the title, author and year written next to an identifier\n" +
+			"fit the paper it belongs to. Nothing is looked up online. The check does not show whether a paper\n" +
+			"supports what the document says.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withRuntime(func(rt *Runtime) error {
+				doc, err := rt.Store.GetDocument(args[0])
+				if err != nil {
+					return fmt.Errorf("document not found: %s", args[0])
+				}
+				report, err := cite.CheckDocument(rt.Store, doc)
+				if err != nil {
+					return err
+				}
+				if checkJSON {
+					return printJSON(cmd.OutOrStdout(), map[string]any{"document_id": doc.ID, "citations": report})
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\n%s\n%s", doc.Title, report.Line(), report.Text())
+				return nil
+			})
+		},
+	}
+	checkCmd.Flags().BoolVar(&checkJSON, "json", false, "Output JSON")
+	cmd.AddCommand(checkCmd)
 
 	var historyJSON bool
 	historyCmd := &cobra.Command{
@@ -406,6 +449,16 @@ func newDocumentCmd() *cobra.Command {
 	cmd.AddCommand(searchCmd)
 
 	return cmd
+}
+
+// noteCitations tells the user when the citations of a document that was just
+// saved need attention.
+func noteCitations(cmd *cobra.Command, rt *Runtime, doc *model.Document) {
+	report, err := cite.CheckDocument(rt.Store, doc)
+	if err != nil || report.Issues() == 0 {
+		return
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "Note: citations: %s. Details: rnd doc check %s\n", report.Line(), doc.ID)
 }
 
 func versionErr(docID string, version int, err error) error {

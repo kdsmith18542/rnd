@@ -1,19 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Paper } from './types';
+import type { CitationReport, Paper } from './types';
 import {
   STATUSES,
   STATUS_LABEL,
   KIND_LABEL,
   authorsLine,
+  citationGroups,
+  citationIssues,
   fmtBytes,
   fmtContext,
   fmtNum,
+  lineList,
   providerLabel,
   providerOf,
   samePaper,
   shortModel,
   sourceLabel,
   timeAgo,
+  toolResultStatus,
 } from './utils';
 
 function paper(overrides: Partial<Paper> = {}): Paper {
@@ -119,5 +123,38 @@ describe('paper helpers', () => {
     expect(samePaper(paper({ openalex_id: 'W123' }), paper({ openalex_id: 'w123' }))).toBe(true);
     expect(samePaper(paper({ id: 'a', doi: '10.1/a' }), paper({ id: 'b', doi: '10.1/b' }))).toBe(false);
     expect(samePaper(paper({ id: 'a', doi: '' }), paper({ id: 'b', doi: '' }))).toBe(false);
+  });
+});
+
+describe('toolResultStatus', () => {
+  it('recognises failed calls by their stored text', () => {
+    expect(toolResultStatus('Error: paper not found')).toBe('error');
+    expect(toolResultStatus('{"note":"Error: in a quote"}')).toBe('done');
+    expect(toolResultStatus('Errors.md (lines 1-2 of 2)')).toBe('done');
+    expect(toolResultStatus('')).toBe('done');
+  });
+});
+
+describe('citations', () => {
+  const report: CitationReport = {
+    papers: [
+      { ref: 'arxiv:1', status: 'not_saved', lines: [1], differences: [{ line: 1, field: 'year', written: '2024', recorded: '2017' }] },
+      { ref: 'arxiv:2', status: 'unknown', lines: [2] },
+      { ref: 'arxiv:3', status: 'not_saved', lines: [3] },
+      { ref: 'arxiv:4', status: 'saved', lines: [4] },
+    ],
+    unmatched: [{ text: 'Nobody et al., 2021', lines: [5] }],
+    matched: 0,
+    summary: { papers: 4, saved: 1, not_saved: 2, unknown: 1, differs: 1, unmatched: 1 },
+  };
+
+  it('lists each paper that needs attention once', () => {
+    expect(citationGroups(report).map((g) => g.papers.map((p) => p.ref))).toEqual([['arxiv:1'], ['arxiv:2'], ['arxiv:3']]);
+    expect(citationIssues(report)).toBe(4);
+  });
+
+  it('names lines', () => {
+    expect(lineList([3])).toBe('line 3');
+    expect(lineList([1, 2, 3, 4, 5, 6, 7])).toBe('lines 1, 2, 3, 4, 5 and 2 more');
   });
 });

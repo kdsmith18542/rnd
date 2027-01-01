@@ -1,14 +1,19 @@
 package mcp
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -98,20 +103,29 @@ func TestServeProtocol(t *testing.T) {
 	if len(lines) != 9 {
 		t.Fatalf("got %d response lines (notification must not get one):\n%s", len(lines), out.String())
 	}
-	resps := make([]rpcResp, len(lines))
+	resps := make([]rpcResp, len(lines)) // in request order; they can arrive in another
 	for i, l := range lines {
-		if err := json.Unmarshal([]byte(l), &resps[i]); err != nil {
+		var r rpcResp
+		if err := json.Unmarshal([]byte(l), &r); err != nil {
 			t.Fatalf("line %d is not JSON: %v (%q)", i, err, l)
 		}
-		if resps[i].JSONRPC != "2.0" {
-			t.Errorf("line %d jsonrpc = %q", i, resps[i].JSONRPC)
+		if r.JSONRPC != "2.0" {
+			t.Errorf("line %d jsonrpc = %q", i, r.JSONRPC)
 		}
+		id, err := strconv.Atoi(string(r.ID))
+		if err != nil || id < 1 || id > len(lines) || resps[id-1].ID != nil {
+			t.Fatalf("line %d has a wrong or repeated id: %s", i, l)
+		}
+		resps[id-1] = r
 	}
 
 	// initialize
 	init := resps[0].Result
 	if init["protocolVersion"] != "2025-06-18" {
 		t.Errorf("protocolVersion = %v", init["protocolVersion"])
+	}
+	if s, _ := init["instructions"].(string); !strings.Contains(s, "untrusted") {
+		t.Errorf("instructions do not say that paper text is untrusted: %q", s)
 	}
 	si, _ := init["serverInfo"].(map[string]any)
 	if si["name"] != "rnd" {
@@ -123,8 +137,8 @@ func TestServeProtocol(t *testing.T) {
 
 	// tools/list
 	tools, _ := resps[1].Result["tools"].([]any)
-	if len(tools) != 13 {
-		t.Fatalf("tools = %d, want 13", len(tools))
+	if len(tools) != 14 {
+		t.Fatalf("tools = %d, want 14", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tl := range tools {
@@ -134,7 +148,7 @@ func TestServeProtocol(t *testing.T) {
 			t.Errorf("tool %v has no inputSchema", m["name"])
 		}
 	}
-	for _, want := range []string{"search_papers", "get_paper", "get_citations", "get_references", "get_recommendations", "get_fulltext", "save_to_library", "list_library", "search_library", "add_library_note", "list_documents", "search_documents", "get_document"} {
+	for _, want := range []string{"search_papers", "get_paper", "get_citations", "get_references", "get_recommendations", "get_fulltext", "save_to_library", "list_library", "search_library", "add_library_note", "list_documents", "search_documents", "get_document", "check_citations"} {
 		if !names[want] {
 			t.Errorf("missing tool %q", want)
 		}
@@ -166,6 +180,13 @@ func TestServeProtocol(t *testing.T) {
 		t.Fatalf("list_library = %s", listText)
 	}
 
+	// Results that carry outside text say so; confirmations do not need to.
+	for i, want := range map[int]bool{2: true, 3: false, 4: false, 5: true} {
+		if got := strings.Contains(toolText(resps[i].Result), `"content_notice"`); got != want {
+			t.Errorf("response %d: content notice = %v, want %v", i, got, want)
+		}
+	}
+
 	// unknown tool -> isError result
 	if isErr, _ := resps[6].Result["isError"].(bool); !isErr {
 		t.Fatalf("unknown tool should set isError: %v", resps[6].Result)
@@ -187,6 +208,23 @@ func TestServeProtocol(t *testing.T) {
 	items, err := st.ListLibrary(srv.DefaultProject.ID)
 	if err != nil || len(items) != 1 || len(items[0].Notes) != 2 || items[0].Status != "reading" {
 		t.Fatalf("library = %+v, %v", items, err)
+	}
+}
+
+func TestPaperToolsRefuseUnknownIDs(t *testing.T) {
+	srv, st, hits := newTestServer(t)
+	for name, args := range map[string]string{
+		"save_to_library":  `{"paper_id":"author-2024-made-up","status":"cited"}`,
+		"add_library_note": `{"paper_id":"MCP Paper","note":"n"}`,
+		"get_fulltext":     `{"paper_id":"author-2024-made-up"}`,
+		"get_paper":        `{"paper_id":"author-2024-made-up"}`,
+	} {
+		if text, err := srv.callTool(context.Background(), name, json.RawMessage(args)); err == nil || !strings.Contains(err.Error(), "unrecognised paper ID") {
+			t.Errorf("%s = %s, %v", name, text, err)
+		}
+	}
+	if items, err := st.ListLibrary(srv.DefaultProject.ID); err != nil || len(items) != 0 || atomic.LoadInt64(hits) != 0 {
+		t.Errorf("library = %+v, %v after %d searches", items, err, atomic.LoadInt64(hits))
 	}
 }
 
@@ -435,5 +473,140 @@ func TestOnlyWritingToolsRegisterProjects(t *testing.T) {
 	// The default project is found again once it has been registered.
 	if out, err := call("list_library", map[string]any{}); err != nil || !strings.Contains(out, `"count":1`) {
 		t.Fatalf("list_library after save = %s, %v", out, err)
+	}
+}
+
+// A slow research call must not hold up other requests, and must stop when the
+// client cancels it.
+func TestSlowCallDoesNotBlockAndCanBeCancelled(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	started, aborted := make(chan struct{}), make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		close(aborted)
+	}))
+	defer slow.Close()
+	srv.Research.ArxivBaseURL = slow.URL
+	srv.Research.DisableRateLimit = true
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(context.Background(), inR, outW); outW.Close() }()
+	lines := make(chan string)
+	go func() {
+		sc := bufio.NewScanner(outR)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	within := func(what string, ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+	next := func(wantID string) {
+		t.Helper()
+		select {
+		case l := <-lines:
+			if !strings.Contains(l, `"id":`+wantID+`,`) {
+				t.Fatalf("got %s, want response %s", l, wantID)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no response %s", wantID)
+		}
+	}
+
+	fmt.Fprintln(inW, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_papers","arguments":{"query":"slow","sources":["arxiv"]}}}`)
+	within("the slow call", started)
+	fmt.Fprintln(inW, `{"jsonrpc":"2.0","id":2,"method":"ping"}`)
+	next("2")
+	fmt.Fprintln(inW, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_library","arguments":{}}}`)
+	next("3")
+	fmt.Fprintln(inW, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,"reason":"user"}}`)
+	within("the cancelled call to stop", aborted)
+	fmt.Fprintln(inW, `{"jsonrpc":"2.0","id":4,"method":"ping"}`)
+	next("4")
+	inW.Close()
+	select {
+	case l, ok := <-lines:
+		if ok {
+			t.Fatalf("a cancelled call was answered: %s", l)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not end")
+	}
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServeStopsWhenOutputFails(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	inR, inW := io.Pipe()
+	defer inW.Close()
+	outR, outW := io.Pipe()
+	outR.Close()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(context.Background(), inR, outW) }()
+	fmt.Fprintln(inW, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	select {
+	case err := <-done:
+		if !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve kept running")
+	}
+}
+
+func TestFullTextExcerptsCarryPageNumbers(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	id, err := st.SavePaper(&model.Paper{Title: "Paged", ArxivID: "2401.00099"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Text extracted earlier is cached under the paper's ID.
+	sum := sha1.Sum([]byte(id))
+	cached := filepath.Join(os.Getenv("RND_DATA_DIR"), "fulltext", fmt.Sprintf("arxiv_2401.00099_%x.txt", sum[:4]))
+	if err := os.MkdirAll(filepath.Dir(cached), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cached, []byte("Nothing of interest here.\n\fThe zebra result is reported on this page, with enough words to stand alone.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	text, err := srv.callTool(context.Background(), "get_fulltext", json.RawMessage(`{"paper_id":"arxiv:2401.00099","query":"zebra"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Pages    int                    `json:"pages"`
+		Excerpts []research.PageExcerpt `json:"excerpts"`
+	}
+	if err := json.Unmarshal([]byte(text), &got); err != nil || got.Pages != 2 || len(got.Excerpts) != 1 || got.Excerpts[0].Page != 2 || !strings.Contains(got.Excerpts[0].Text, "zebra") {
+		t.Fatalf("full text = %s, %v", text, err)
+	}
+}
+
+func TestCheckCitations(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	doc := &model.Document{ProjectID: srv.DefaultProject.ID, Title: "Review", Content: "Invented (arXiv:2499.99999)."}
+	other := &model.Document{ProjectID: "proj_other", Title: "Other", Content: "text"}
+	for _, d := range []*model.Document{doc, other} {
+		if err := st.SaveDocument(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := srv.callTool(context.Background(), "check_citations", json.RawMessage(fmt.Sprintf(`{"document_id":%q}`, doc.ID)))
+	if err != nil || !strings.Contains(out, `"ref":"arxiv:2499.99999","status":"unknown"`) || !strings.Contains(out, untrustedNotice) {
+		t.Errorf("check_citations = %s, %v", out, err)
+	}
+	if out, err := srv.callTool(context.Background(), "check_citations", json.RawMessage(fmt.Sprintf(`{"document_id":%q}`, other.ID))); err == nil {
+		t.Errorf("checked a document of another project: %s", out)
 	}
 }

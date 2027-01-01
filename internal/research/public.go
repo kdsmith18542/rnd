@@ -186,7 +186,37 @@ type fetchAttempt struct {
 	fn   func() (*model.Paper, error)
 }
 
-// GetPaper resolves any supported reference to a stored, canonical paper.
+// ResolveTitle turns a title typed by a person into a paper ID by searching for
+// it: an exact title match wins, otherwise the best hit. References that already
+// are identifiers are returned unchanged.
+func (s *Service) ResolveTitle(ctx context.Context, ref string, fresh bool) (string, error) {
+	norm := model.NormalizeRef(ref)
+	if norm == "" || model.IsIdentifier(norm) {
+		return ref, nil
+	}
+	if _, err := s.store.GetPaperByAlias(norm); err == nil {
+		return ref, nil
+	}
+	res, err := s.Search(ctx, ref, SearchOptions{Limit: 3, Fresh: fresh})
+	if err != nil {
+		return "", err
+	}
+	if len(res.Papers) == 0 {
+		return "", fmt.Errorf("%w: no paper matches %q", ErrNotFound, ref)
+	}
+	best := res.Papers[0]
+	nt := model.NormalizeTitle(ref)
+	for _, p := range res.Papers {
+		if model.NormalizeTitle(p.Title) == nt {
+			best = p
+			break
+		}
+	}
+	return best.ID, nil
+}
+
+// GetPaper resolves any supported identifier to a stored, canonical paper. It
+// never guesses: a reference that is not an identifier is an error.
 func (s *Service) GetPaper(ctx context.Context, ref string, fresh bool) (*model.Paper, error) {
 	norm := model.NormalizeRef(ref)
 	if norm == "" {
@@ -248,23 +278,11 @@ func (s *Service) GetPaper(ctx context.Context, ref string, fresh bool) (*model.
 	case strings.HasPrefix(norm, "url:"):
 		return nil, fmt.Errorf("unsupported paper URL %q: use a DOI, arXiv ID, Semantic Scholar paper ID or OpenAlex ID", ref)
 	default:
-		// Unknown raw string: treat it as a search query and return the best hit.
-		res, err := s.Search(ctx, ref, SearchOptions{Limit: 3, Fresh: fresh})
-		if err != nil {
-			return nil, err
+		// Also reached for stored papers that have no identifier to refetch by.
+		if p, err := s.store.GetPaperByAlias(norm); err == nil {
+			return p, nil
 		}
-		if len(res.Papers) == 0 {
-			return nil, fmt.Errorf("%w: no paper matches %q", ErrNotFound, ref)
-		}
-		best := res.Papers[0]
-		nt := model.NormalizeTitle(ref)
-		for _, p := range res.Papers {
-			if model.NormalizeTitle(p.Title) == nt {
-				best = p
-				break
-			}
-		}
-		return best, nil
+		return nil, fmt.Errorf("%w: unrecognised paper ID %q: use a paper_id from a search result, or a DOI, arXiv ID, Semantic Scholar ID, OpenAlex ID, CorpusId or PMID", ErrUnsupported, ref)
 	}
 
 	var errs []string

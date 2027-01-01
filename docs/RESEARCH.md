@@ -8,9 +8,11 @@
 
 ## Search and caching behavior
 
-Search merges and de-duplicates results by DOI / arXiv ID / S2 ID / OpenAlex ID
-/ normalized title, re-ranks them with weighted reciprocal-rank scores and warns
-(without failing) when one source is unavailable.
+Search merges and de-duplicates results by DOI / arXiv ID / S2 ID / OpenAlex ID.
+Records with the same title are merged too, unless their DOIs or arXiv IDs conflict,
+their first authors differ or their years are far apart. Search re-ranks results
+with weighted reciprocal-rank scores and warns (without failing) when one source is
+unavailable.
 
 Responses are cached in SQLite (`search` 24 h, papers 7 d, citation lists 72 h);
 `--fresh` bypasses the cache.
@@ -36,8 +38,12 @@ S2 is the fallback.
 
 `research_fulltext` / `rnd pdf --text` downloads the open-access PDF (the listed
 link first, then arXiv, OpenAlex and, when an email is set, Unpaywall if that
-link does not yield a PDF), stores it under `~/.local/share/rnd/`, extracts text
-with `pdftotext` and can return the passages that best match a query.
+link does not yield a PDF), stores it in the
+[data directory](ARCHITECTURE.md#data-locations), extracts text with `pdftotext` (up
+to two minutes per PDF) and can return the passages that best match a query.
+
+PDF links are followed only to public internet addresses, redirects included. A PDF on
+your own computer or network can be added with `rnd source add` instead.
 
 Extracted text is saved in SQLite and indexed into the library FTS5 search, so
 `rnd library search` and the GUI library search match passages in the full text

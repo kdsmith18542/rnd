@@ -34,6 +34,7 @@ type OpenAIProvider struct {
 
 	usageSupported bool
 	note           string
+	idle           time.Duration // overrides idleTimeout in tests
 
 	modelsMu    sync.Mutex
 	modelsCache []model.ModelInfo
@@ -49,6 +50,13 @@ func (p *OpenAIProvider) BaseURL() string { return p.baseURLFn(p.cfg.Get()) }
 func (p *OpenAIProvider) Note() string    { return p.note }
 func (p *OpenAIProvider) UsageSupported() bool {
 	return p.usageSupported
+}
+
+func (p *OpenAIProvider) idleLimit() time.Duration {
+	if p.idle > 0 {
+		return p.idle
+	}
+	return idleTimeout
 }
 
 // APIError is a structured error from a provider endpoint.
@@ -234,19 +242,33 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, h ChatHandle
 		return nil, fmt.Errorf("%s: base URL is not configured", p.name)
 	}
 
+	reqCtx, watch := watchIdle(ctx, p.id, p.idleLimit())
+	defer watch.stop()
+	// stopped explains a failure that the caller or the idle watch caused.
+	stopped := func() error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if reqCtx.Err() != nil {
+			return context.Cause(reqCtx)
+		}
+		return nil
+	}
+
 	includeSO := true
 	for attempt := 0; attempt < 4; attempt++ {
+		watch.touch()
 		bodyBytes, err := buildChatBody(req, includeSO, true)
 		if err != nil {
 			return nil, err
 		}
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/completions", bytes.NewReader(bodyBytes))
+		httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, base+"/chat/completions", bytes.NewReader(bodyBytes))
 		if err != nil {
 			return nil, err
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("Accept", "text/event-stream")
-		httpReq.Header.Set("User-Agent", "rnd/0.1")
+		httpReq.Header.Set("User-Agent", userAgent)
 		httpReq.Header.Set("Authorization", "Bearer "+key)
 		if p.headersFn != nil {
 			for k, v := range p.headersFn(c, req.SessionID) {
@@ -257,8 +279,8 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, h ChatHandle
 		}
 		resp, err := http.DefaultClient.Do(httpReq)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			if serr := stopped(); serr != nil {
+				return nil, serr
 			}
 			if attempt < 2 {
 				if serr := sleepCtx(ctx, time.Duration(1500*(attempt+1))*time.Millisecond); serr != nil {
@@ -269,9 +291,13 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, h ChatHandle
 			return nil, fmt.Errorf("%s: request failed: %w", p.name, err)
 		}
 
+		body := watch.reader(resp.Body)
 		if resp.StatusCode != http.StatusOK {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+			raw, _ := io.ReadAll(io.LimitReader(body, 64<<10))
 			resp.Body.Close()
+			if serr := stopped(); serr != nil {
+				return nil, serr
+			}
 			low := strings.ToLower(string(raw))
 			if resp.StatusCode == http.StatusBadRequest && includeSO && strings.Contains(low, "stream_options") {
 				includeSO = false
@@ -292,20 +318,23 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest, h ChatHandle
 
 		ct := strings.ToLower(resp.Header.Get("Content-Type"))
 		if strings.Contains(ct, "text/event-stream") {
-			res, perr := parseSSEStream(p.id, resp.Body, h)
+			res, perr := parseSSEStream(p.id, body, h)
 			resp.Body.Close()
 			if perr != nil {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
+				if serr := stopped(); serr != nil {
+					return nil, serr
 				}
 				return nil, perr
 			}
 			return res, nil
 		}
 
-		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+		raw, rerr := io.ReadAll(io.LimitReader(body, 32<<20))
 		resp.Body.Close()
 		if rerr != nil {
+			if serr := stopped(); serr != nil {
+				return nil, serr
+			}
 			return nil, fmt.Errorf("%s: read response: %w", p.name, rerr)
 		}
 		if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("data:")) {
@@ -653,7 +682,7 @@ func (p *OpenAIProvider) Models(ctx context.Context) ([]model.ModelInfo, error) 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil)
 		if err == nil {
 			req.Header.Set("Accept", "application/json")
-			req.Header.Set("User-Agent", "rnd/0.1")
+			req.Header.Set("User-Agent", userAgent)
 			if key != "" {
 				req.Header.Set("Authorization", "Bearer "+key)
 			}

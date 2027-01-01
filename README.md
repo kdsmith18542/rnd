@@ -41,13 +41,21 @@ linked folder until you allow it.
 ### Install a prebuilt release
 
 Download the latest Linux or macOS binary (`amd64` or `arm64`) from
-[GitHub Releases](https://github.com/kdsmith18542/rnd/releases), then run it:
+[GitHub Releases](https://github.com/kdsmith18542/rnd/releases), together with
+`checksums.txt`. Check the download, then run it:
 
 ```bash
-tar -xzf rnd_0.3.4_linux_amd64.tar.gz   # choose your OS/arch
-cd rnd_0.3.4_linux_amd64
+sha256sum --ignore-missing -c checksums.txt   # on macOS: shasum -a 256 --ignore-missing -c checksums.txt
+tar -xzf rnd_0.4.0_linux_amd64.tar.gz   # choose your OS/arch
+cd rnd_0.4.0_linux_amd64
 ./rnd gui
 ```
+
+With the GitHub CLI you can also verify that the file was built by this repository:
+`gh attestation verify rnd_0.4.0_linux_amd64.tar.gz --repo kdsmith18542/rnd`.
+
+`rnd gui` opens the workbench in your browser. It also prints a link that signs in
+one other browser; a new link is printed after each use.
 
 Optional tools improve the experience: `pdftotext` (poppler-utils) for PDF full
 text, `rg` (ripgrep) for faster project search, and `git` for repository
@@ -93,26 +101,36 @@ models exercise the research tools, library and document pipeline offline.
    deliverable. The analyst calls the same research tools, saves papers and
    notes, and writes documents.
 5. **Documents tab** — read, download, copy or **Export to project** (writes
-   `<project>/rnd-docs/<filename>.md`).
+   `<project>/rnd-docs/<filename>.md`). **Citations** compares the papers a document
+   cites with your library ([citation check](docs/ANALYST.md#citation-check)).
 
 ## Security and local-first design
 
 - `rnd gui` serves on `http://127.0.0.1:8765` by default and falls back to a free
   port if 8765 is busy.
-- A per-run local API token is injected into the UI page; every `/api/*` request
-  needs it (use `--no-auth` only for local development). Requests with an
-  unknown `Host` or foreign `Origin` are refused, and HTML responses carry a
-  nonce-based Content-Security-Policy.
+- Every `/api/*` request needs a per-run token (use `--no-auth` only for local
+  development). A browser gets it from a one-time link that rnd opens or prints in
+  its terminal, and keeps it until rnd stops. Requests with an unknown `Host` or
+  foreign `Origin` are refused, and HTML responses carry a strict
+  Content-Security-Policy.
+- With any other `--host`, devices on your network can reach the server. They still
+  need a link to sign in, but traffic is not encrypted, so use this only on a
+  network you trust.
 - API keys are stored in `~/.config/rnd/config.json` with mode `0600` (or
   supplied through environment variables, which override the file without being
   written to it). The HTTP API returns only `*_set` flags and masked hints, never
-  raw keys.
-- Runtime data stays under `~/.local/share/rnd/`; nothing is sent anywhere except
-  the configured research sources and model providers. No telemetry.
+  raw keys. A saved key is only sent to the address it was saved for: changing a
+  provider's base URL in Settings asks for the key again.
+- Runtime data stays on your computer, under `~/.local/share/rnd/` on Linux and
+  `~/Library/Application Support/rnd/` on macOS (see
+  [data locations](docs/ARCHITECTURE.md#data-locations)). rnd connects only to the
+  research sources, the model providers you configure, the sites that host the PDFs
+  you or an agent open, Unpaywall if you set an email address, and GitHub when the
+  analyst looks up the project's repository. No telemetry.
 - The analyst cannot read secret files such as `.env`, or files git ignores (see
   [private files](docs/ANALYST.md#private-files)).
-- The token is not a barrier against other programs on the same machine: they
-  can load the UI page and read it.
+- The token does not protect against programs running under your own user account:
+  they can read the config file and your browser's data.
 
 Please report security issues privately — see [SECURITY.md](SECURITY.md).
 
@@ -139,14 +157,17 @@ Please report security issues privately — see [SECURITY.md](SECURITY.md).
   windows).
 - Semantic Scholar citations/recommendations need a free API key for reliable
   use (OpenAlex fallbacks are used otherwise).
+- The [citation check](docs/ANALYST.md#citation-check) shows whether a cited paper is
+  known to rnd and described correctly, not whether it supports the claim it is cited
+  for.
 - MiMo Token Plan usage is shown in MiMo's console, not fetched by rnd.
 - GitHub integration is read-only: the analyst can inspect repository metadata,
   issues and pull requests via `GITHUB_TOKEN`/`GH_TOKEN` (or `gh auth`), and
   cite issue/PR links. Linking documents to issues/PRs is not implemented yet.
 - Possible later work: bibliography insertion into documents, Zotero import,
-  PDF annotation, in-GUI document editing, citation verification, additional
-  sources (PubMed/Europe PMC, Crossref, DBLP, Hugging Face), multi-user/remote
-  mode.
+  PDF annotation, in-GUI document editing, checking claims against the papers they
+  cite, additional sources (PubMed/Europe PMC, Crossref, DBLP, Hugging Face),
+  multi-user/remote mode.
 
 ## Related projects
 

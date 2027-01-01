@@ -233,3 +233,48 @@ func TestConfigKeysMaskingAndParsing(t *testing.T) {
 		t.Error("unknown key get should fail")
 	}
 }
+
+// The GUI runs for a long time, and `rnd config set` may change the file
+// meanwhile.
+func TestUpdateKeepsChangesFromAnotherProcess(t *testing.T) {
+	setTempDirs(t)
+	gui, err := LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli, err := LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.Update(func(c *Config) error { c.OpenRouterAPIKey = "made-up-key"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	got, err := gui.Update(func(c *Config) error {
+		if c.OpenRouterAPIKey != "made-up-key" {
+			t.Error("the change does not see the newer key")
+		}
+		c.DefaultModel = "openrouter/m"
+		return nil
+	})
+	if err != nil || got.OpenRouterAPIKey != "made-up-key" || gui.Get().OpenRouterAPIKey != "made-up-key" {
+		t.Fatalf("after saving: %+v, %v", got, err)
+	}
+	onDisk, err := LoadManager()
+	if err != nil || onDisk.Get().OpenRouterAPIKey != "made-up-key" || onDisk.Get().DefaultModel != "openrouter/m" {
+		t.Fatalf("file: %+v, %v", onDisk.Get(), err)
+	}
+
+	// A file that cannot be read is left alone rather than replaced.
+	if err := os.WriteFile(gui.ConfigPath(), []byte(`{"openrouter_api_key": "made-up`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gui.Update(func(c *Config) error { c.DefaultModel = "x"; return nil }); err == nil || !strings.Contains(err.Error(), "parse config") {
+		t.Errorf("update over a broken file: %v", err)
+	}
+	if raw, _ := os.ReadFile(gui.ConfigPath()); string(raw) != `{"openrouter_api_key": "made-up` {
+		t.Errorf("broken file was replaced: %s", raw)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(gui.ConfigPath()), "*.tmp")); len(left) != 0 {
+		t.Errorf("temporary files left behind: %v", left)
+	}
+}

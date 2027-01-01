@@ -61,13 +61,12 @@ Tests run without network access, using fake servers where needed. They cover:
 
 ## Research data and repository hygiene
 
-`rnd` keeps runtime state outside the repository (`~/.config/rnd` for
-configuration, `~/.local/share/rnd` for SQLite and cached full text) and only
+`rnd` keeps runtime state outside the repository (on Linux, `~/.config/rnd` for
+configuration and `~/.local/share/rnd` for SQLite and cached full text) and only
 writes into a project when you explicitly export a document
-(`<project>/rnd-docs/`). This repository ignores `rnd-docs/`, the local-only
-`private/` directory, SQLite databases, and `.env*` files. Keep API keys in
-environment variables or `~/.config/rnd/config.json` (mode `0600`); never commit
-them or generated research data.
+(`<project>/rnd-docs/`). This repository ignores `rnd-docs/`, SQLite databases, and
+`.env*` files. Keep API keys in environment variables or in rnd's config file
+(mode `0600`); never commit them or generated research data.
 
 ## Third-party notices
 
@@ -82,7 +81,8 @@ cd .. && node scripts/gen-third-party-notices.mjs
 
 ## Releases
 
-Pushing a `vX.Y.Z` tag triggers `.github/workflows/release.yml`, which:
+Pushing a `vX.Y.Z` tag triggers `.github/workflows/release.yml`, which runs the CI
+checks on the tagged commit and:
 
 1. builds the web UI and static Linux and macOS binaries for `amd64` and
    `arm64` with the version injected into `internal/version`;
@@ -91,6 +91,10 @@ Pushing a `vX.Y.Z` tag triggers `.github/workflows/release.yml`, which:
 3. generates an SPDX SBOM with `anchore/sbom-action`;
 4. creates GitHub build-provenance attestations for the tarballs;
 5. publishes a GitHub Release with the tarballs, checksums and SBOM.
+
+The web UI, the binaries and the release are separate jobs. Steps 1 to 3 have
+read-only access. Steps 4 and 5 run in the only job that can publish or sign, and only
+after all checks have passed.
 
 Update `CHANGELOG.md` before tagging. Verify a release artifact with:
 

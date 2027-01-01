@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kdsmith18542/rnd/internal/cite"
 	"github.com/kdsmith18542/rnd/internal/config"
+	"github.com/kdsmith18542/rnd/internal/export"
 	"github.com/kdsmith18542/rnd/internal/github"
 	"github.com/kdsmith18542/rnd/internal/model"
 	"github.com/kdsmith18542/rnd/internal/research"
@@ -22,6 +22,7 @@ import (
 
 func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/health", a.handleHealth)
+	mux.HandleFunc("POST "+redeemPath, a.handleRedeem)
 	mux.HandleFunc("GET /api/config", a.handleGetConfig)
 	mux.HandleFunc("PUT /api/config", a.handlePutConfig)
 	mux.HandleFunc("GET /api/providers", a.handleProviders)
@@ -56,6 +57,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/documents/{id}/versions/{version}/restore", a.handleRestoreDocumentVersion)
 	mux.HandleFunc("POST /api/documents/{id}/export", a.handleExportDocument)
 	mux.HandleFunc("GET /api/documents/{id}/download", a.handleDownloadDocument)
+	mux.HandleFunc("GET /api/documents/{id}/citations", a.handleCheckCitations)
 
 	mux.HandleFunc("GET /api/projects/{id}/sessions", a.handleListSessions)
 	mux.HandleFunc("POST /api/projects/{id}/sessions", a.handleCreateSession)
@@ -189,6 +191,7 @@ func (a *App) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, err := a.Cfg.Update(func(c *config.Config) error {
+		prev := *c
 		set := func(dst *string, v *string) {
 			if v != nil {
 				*dst = strings.TrimSpace(*v)
@@ -218,8 +221,17 @@ func (a *App) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		if u.EnableMock != nil {
 			c.EnableMock = *u.EnableMock
 		}
-		return nil
+		return config.CheckKeyAddresses(&prev, c, map[string]bool{
+			"opencode_api_key":   u.OpenCodeAPIKey != nil,
+			"openrouter_api_key": u.OpenRouterAPIKey != nil,
+			"mimo_api_key":       u.MimoAPIKey != nil,
+		})
 	})
+	var keyAddress *config.KeyAddressError
+	if errors.As(err, &keyAddress) {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -789,6 +801,20 @@ func (a *App) handleGetDocument(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"document": doc})
 }
 
+func (a *App) handleCheckCitations(w http.ResponseWriter, r *http.Request) {
+	doc, err := a.Store.GetDocument(r.PathValue("id"))
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	report, err := cite.CheckDocument(a.Store, doc)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"document_id": doc.ID, "citations": report})
+}
+
 func (a *App) handleDeleteDocument(w http.ResponseWriter, r *http.Request) {
 	if err := a.Store.DeleteDocument(r.PathValue("id")); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -846,11 +872,16 @@ func (a *App) handleRestoreDocumentVersion(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"document": doc})
 }
 
-func safeExportDir(projectPath string) string {
-	return filepath.Join(projectPath, "rnd-docs")
-}
-
 func (a *App) handleExportDocument(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Overwrite bool `json:"overwrite"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	doc, err := a.Store.GetDocument(r.PathValue("id"))
 	if err != nil {
 		respondErr(w, err)
@@ -866,17 +897,17 @@ func (a *App) handleExportDocument(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "project folder no longer exists on disk: "+pr.Path)
 		return
 	}
-	dir := safeExportDir(pr.Path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	dest, err := export.ToProject(a.Store, pr, doc, body.Overwrite)
+	var changed *export.ChangedError
+	var badPath *export.PathError
+	switch {
+	case errors.As(err, &changed):
+		writeErr(w, http.StatusConflict, err.Error())
 		return
-	}
-	name := filepath.Base(doc.Filename)
-	if name == "." || name == "/" || name == "" {
-		name = "document.md"
-	}
-	dest := filepath.Join(dir, name)
-	if err := os.WriteFile(dest, []byte(doc.Content), 0o644); err != nil {
+	case errors.As(err, &badPath):
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	case err != nil:
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -889,10 +920,7 @@ func (a *App) handleDownloadDocument(w http.ResponseWriter, r *http.Request) {
 		respondErr(w, err)
 		return
 	}
-	name := filepath.Base(doc.Filename)
-	if name == "." || name == "/" || name == "" {
-		name = "document.md"
-	}
+	name := export.FileName(doc)
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
 	_, _ = w.Write([]byte(doc.Content))

@@ -18,6 +18,9 @@ function ensureHook() {
   });
 }
 
+// Documents and replies must not restyle the page around them.
+const SANITIZE = { FORBID_TAGS: ['style'], FORBID_ATTR: ['style'] };
+
 marked.setOptions({ gfm: true, breaks: true });
 
 export default function Markdown({ text, className = '' }: { text: string; className?: string }) {
@@ -25,7 +28,7 @@ export default function Markdown({ text, className = '' }: { text: string; class
     ensureHook();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const raw = marked.parse(text || '', { async: false }) as any as string;
-    return DOMPurify.sanitize(raw);
+    return DOMPurify.sanitize(raw, SANITIZE);
   }, [text]);
   return <div className={`md ${className}`} dangerouslySetInnerHTML={{ __html: html }} />;
 }

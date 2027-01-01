@@ -15,6 +15,12 @@ Keys are stored in `~/.config/rnd/config.json` with mode `0600`, or supplied
 through environment variables (which override the file without being written to
 it). The HTTP API never returns raw keys — only `*_set` flags and masked hints.
 
+A saved key is only sent to the address it was saved for. To change a base URL in
+Settings, enter the key again; switching between the MiMo clusters does not
+need this. `rnd config set` changes a base URL without asking. A key from an
+environment variable takes its base URL from the matching `RND_*_BASE_URL` variable
+or from `rnd config set`.
+
 Useful CLI commands:
 
 ```bash

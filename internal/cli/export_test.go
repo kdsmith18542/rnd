@@ -103,3 +103,47 @@ func TestLibraryExportCLI(t *testing.T) {
 		t.Error("invalid status should fail")
 	}
 }
+
+func TestDocExportKeepsEditedFile(t *testing.T) {
+	setupCLIEnv(t)
+	work := t.TempDir()
+	t.Chdir(work)
+	cfg, err := config.LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, err := st.CreateProject(work, "P")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := &model.Document{ProjectID: pr.ID, Title: "Plan", Content: "from rnd"}
+	if err := st.SaveDocument(doc); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	out, _, err := runCLI(t, "doc", "export", doc.ID)
+	dest := strings.TrimSpace(out)
+	if err != nil || filepath.Base(dest) != "plan.md" {
+		t.Fatalf("export = %q, %v", out, err)
+	}
+	if err := os.WriteFile(dest, []byte("edited by hand"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runCLI(t, "doc", "export", doc.ID); err == nil || !strings.Contains(err.Error(), "--force") || !strings.Contains(err.Error(), "rnd doc update "+doc.ID) {
+		t.Fatalf("export over an edited file: %v", err)
+	}
+	if raw, _ := os.ReadFile(dest); string(raw) != "edited by hand" {
+		t.Fatalf("edited file = %q", raw)
+	}
+	if _, _, err := runCLI(t, "doc", "export", doc.ID, "--force"); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(dest); string(raw) != "from rnd" {
+		t.Fatalf("replaced file = %q", raw)
+	}
+}

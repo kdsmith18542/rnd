@@ -15,12 +15,25 @@ var SecretDirs = map[string]bool{
 var secretNames = map[string]bool{
 	".netrc": true, "_netrc": true, ".npmrc": true, ".pypirc": true, ".pgpass": true,
 	".git-credentials": true, ".htpasswd": true, ".dockercfg": true,
-	"credentials.json": true,
+	"credentials.json": true, "application_default_credentials.json": true,
+	"service-account.json": true, "service_account.json": true, "serviceaccount.json": true,
+	"service-account-key.json": true, "service_account_key.json": true, "serviceaccountkey.json": true,
+	"secrets.yaml": true, "secrets.yml": true, "secrets.json": true, "secrets.toml": true,
+	".vault-token": true, ".yarnrc.yml": true,
+	kubeconfig: true, "kubeconfig.yaml": true, "kubeconfig.yml": true,
+}
+
+const kubeconfig = "kubeconfig"
+
+// secretIn lists names that hold credentials only in a certain folder.
+var secretIn = map[string]bool{
+	".docker/config.json": true, ".cargo/credentials": true, ".cargo/credentials.toml": true, "gh/hosts.yml": true,
 }
 
 var secretExts = map[string]bool{
 	".env": true, ".pem": true, ".key": true, ".p12": true, ".pfx": true, ".ppk": true,
 	".jks": true, ".keystore": true, ".kdbx": true, ".tfstate": true,
+	".kubeconfig": true,
 }
 
 // IsSecret reports whether a slash-separated path names a file that
@@ -48,10 +61,18 @@ func IsSecret(rel string) bool {
 		}
 		return true
 	}
+	if stem, ok := strings.CutSuffix(strings.TrimSuffix(name, ".json"), ".tfvars"); ok {
+		// example.tfvars and prod.example.tfvars are placeholders, like .env.example.
+		switch strings.TrimPrefix(path.Ext("."+stem), ".") {
+		case "example", "sample", "template":
+			return false
+		}
+		return true
+	}
 	if secretNames[name] || secretExts[path.Ext(name)] {
 		return true
 	}
-	if name == "config.json" && len(parts) > 1 && parts[len(parts)-2] == ".docker" {
+	if len(parts) > 1 && secretIn[parts[len(parts)-2]+"/"+name] {
 		return true
 	}
 	if path.Ext(name) == "" {
@@ -62,4 +83,14 @@ func IsSecret(rel string) bool {
 		}
 	}
 	return false
+}
+
+// IsSecretFolder is IsSecret for a path known to be a folder. A folder named
+// kubeconfig usually holds source code.
+func IsSecretFolder(rel string) bool {
+	rel = path.Clean(rel)
+	if strings.EqualFold(path.Base(rel), kubeconfig) {
+		rel = path.Dir(rel)
+	}
+	return IsSecret(rel)
 }

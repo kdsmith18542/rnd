@@ -34,7 +34,7 @@
 | | Linux | macOS |
 |---|---|---|
 | Config (mode `0600`) | `~/.config/rnd/config.json` | `~/Library/Application Support/rnd/config.json` |
-| Data | `~/.local/share/rnd/` | `~/.local/share/rnd/` |
+| Data | `~/.local/share/rnd/` | `~/Library/Application Support/rnd/` |
 
 The data directory holds `rnd.db` (SQLite, WAL mode), `pdfs/` and `fulltext/`.
 `XDG_DATA_HOME` is respected on both systems, and `XDG_CONFIG_HOME` on Linux.
@@ -44,27 +44,36 @@ The data directory holds `rnd.db` (SQLite, WAL mode), `pdfs/` and `fulltext/`.
 ## Local HTTP API
 
 The server binds to `127.0.0.1` by default. `/api/*` requires a per-run bearer
-token (or `?token=` for SSE) unless `--no-auth` is passed. Requests with an
+token (or `?token=` for SSE and downloads) unless `--no-auth` is passed. rnd prints
+links of the form `http://127.0.0.1:8765/#code=<code>`. Each code works once:
+`POST /api/auth/redeem` with `{"code": "<code>"}` returns `{"token": "..."}`, which
+the web UI keeps in the browser's local storage. Requests with an
 unrecognized `Host` or foreign `Origin` are rejected.
 
-Responses never contain raw API keys.
+Responses never contain raw API keys. `PUT /api/config` refuses to change a
+provider's base URL while a key is saved for it, unless the request also sets that
+key or both addresses belong to the provider. If the key comes from an environment
+variable, the base URL must too.
+
+`POST /api/documents/{id}/export` answers `409` when the exported file was edited in
+the project. Send `{"overwrite": true}` to replace it.
 
 | Area | Endpoints |
 |---|---|
+| Sign-in | `POST /api/auth/redeem` (no token needed) |
 | Status and settings | `GET /api/health`, `GET\|PUT /api/config`, `GET /api/providers`, `GET /api/models`, `GET /api/usage` |
 | Projects | `GET\|POST /api/projects`, `PATCH\|DELETE /api/projects/{id}`, `GET /api/projects/{id}/git` |
 | Research | `GET /api/research/{search,paper,citations,references,recommend}`, `POST /api/research/fulltext` |
 | Library | `GET\|POST\|PATCH\|DELETE /api/projects/{id}/library` (`?q=` searches full text), `GET /api/projects/{id}/library/export`, `POST /api/projects/{id}/library/notes` |
-| Documents | `GET /api/projects/{id}/documents` (`?q=` searches full text), `GET\|DELETE /api/documents/{id}`, `GET /api/documents/{id}/download`, `POST /api/documents/{id}/export` |
+| Documents | `GET /api/projects/{id}/documents` (`?q=` searches full text), `GET\|DELETE /api/documents/{id}`, `GET /api/documents/{id}/download`, `GET /api/documents/{id}/citations`, `POST /api/documents/{id}/export` |
 | Document versions | `GET /api/documents/{id}/versions`, `GET /api/documents/{id}/versions/{n}`, `POST /api/documents/{id}/versions/{n}/restore` |
 | Sessions | `GET\|POST /api/projects/{id}/sessions`, `GET\|PATCH\|DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/{prompt,interrupt}` |
 | Events | `GET /api/events` (SSE) |
 
 ## Web security headers
 
-HTML responses carry a per-response nonce-based Content-Security-Policy
-(`default-src 'self'`; the bootstrap token script uses the nonce; inline styles
-are allowed for the React UI), plus `X-Content-Type-Options: nosniff`,
+HTML responses carry a Content-Security-Policy (`default-src 'self'`; no inline
+scripts; inline styles are allowed for the React UI), plus `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`,
 `Cross-Origin-Opener-Policy: same-origin`,
 `Cross-Origin-Resource-Policy: same-origin` and a restrictive
