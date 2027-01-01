@@ -200,6 +200,23 @@ func TestServeProtocol(t *testing.T) {
 	}
 }
 
+func TestPaperToolsRefuseUnknownIDs(t *testing.T) {
+	srv, st, hits := newTestServer(t)
+	for name, args := range map[string]string{
+		"save_to_library":  `{"paper_id":"author-2024-made-up","status":"cited"}`,
+		"add_library_note": `{"paper_id":"MCP Paper","note":"n"}`,
+		"get_fulltext":     `{"paper_id":"author-2024-made-up"}`,
+		"get_paper":        `{"paper_id":"author-2024-made-up"}`,
+	} {
+		if text, err := srv.callTool(context.Background(), name, json.RawMessage(args)); err == nil || !strings.Contains(err.Error(), "unrecognised paper ID") {
+			t.Errorf("%s = %s, %v", name, text, err)
+		}
+	}
+	if items, err := st.ListLibrary(srv.DefaultProject.ID); err != nil || len(items) != 0 || atomic.LoadInt64(hits) != 0 {
+		t.Errorf("library = %+v, %v after %d searches", items, err, atomic.LoadInt64(hits))
+	}
+}
+
 func toolText(result map[string]any) string {
 	content, _ := result["content"].([]any)
 	if len(content) == 0 {

@@ -203,7 +203,11 @@ func newLibraryCmd() *cobra.Command {
 				}
 				ctx, cancel := context.WithTimeout(cmd.Context(), 70*time.Second)
 				defer cancel()
-				p, err := rt.Research.GetPaper(ctx, args[0], false)
+				ref, err := rt.Research.ResolveTitle(ctx, args[0], false)
+				if err != nil {
+					return err
+				}
+				p, err := rt.Research.GetPaper(ctx, ref, false)
 				if err != nil {
 					return err
 				}

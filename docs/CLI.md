@@ -41,6 +41,14 @@ rnd restore <file>                                         # restore a backup (k
 rnd version                                                # print the version
 ```
 
+## Paper references
+
+`<ref>` is a paper ID from a search, a DOI, arXiv ID, Semantic Scholar hash,
+OpenAlex ID, CorpusId or PMID. `paper`, `citations`, `references`, `recommend`, `pdf`
+and `library add` also accept a title: an exact match is used if there is one,
+otherwise the best search result, so check the title in the output. `library note`,
+the MCP tools and the analyst accept only IDs.
+
 ## Projects
 
 `-p` takes a project ID or folder. Without it, `rnd` uses `RND_PROJECT`, then the

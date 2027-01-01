@@ -289,7 +289,7 @@ func TestSearchPartialFailure(t *testing.T) {
 
 func TestGetPaperRoutes(t *testing.T) {
 	fb := newFakeBackends(t)
-	svc, _ := newTestService(t, fb, "")
+	svc, st := newTestService(t, fb, "")
 
 	// Without an S2 key, DOI lookups go to OpenAlex first and never touch S2.
 	p, err := svc.GetPaper(context.Background(), "10.1000/shared", true)
@@ -310,10 +310,29 @@ func TestGetPaperRoutes(t *testing.T) {
 	if fb.oaCount.Load() != oan {
 		t.Fatal("expected GetPaper to use the store/cache")
 	}
-	// Title-like query falls back to a search and returns the best hit.
-	best, err := svc.GetPaper(context.Background(), "OpenAlex Only Paper", false)
-	if err != nil || best.ID != "doi:10.2000/b" {
-		t.Fatalf("best hit = %+v, %v", best, err)
+	// Only ResolveTitle searches by title; it leaves identifiers alone.
+	if id, err := svc.ResolveTitle(context.Background(), "OpenAlex Only Paper", false); err != nil || id != "doi:10.2000/b" {
+		t.Fatalf("title = %q, %v", id, err)
+	}
+	if id, err := svc.ResolveTitle(context.Background(), "arXiv:2401.99999", false); err != nil || id != "arXiv:2401.99999" {
+		t.Fatalf("identifier = %q, %v", id, err)
+	}
+	for _, ref := range []string{"vaswani-2017-attention", "OpenAlex Only Paper", "title:0123456789ab"} {
+		for _, fresh := range []bool{false, true} {
+			if p, err := svc.GetPaper(context.Background(), ref, fresh); !errors.Is(err, ErrUnsupported) {
+				t.Errorf("GetPaper(%q, %v) = %+v, %v; want an unsupported error", ref, fresh, p, err)
+			}
+		}
+	}
+	// A stored paper without any identifier stays reachable by its own ID.
+	id, err := st.SavePaper(&model.Paper{Title: "No identifiers"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fresh := range []bool{false, true} {
+		if p, err := svc.GetPaper(context.Background(), id, fresh); err != nil || p.Title != "No identifiers" {
+			t.Errorf("GetPaper(%q, %v) = %+v, %v", id, fresh, p, err)
+		}
 	}
 	// Unsupported URL is rejected.
 	if _, err := svc.GetPaper(context.Background(), "https://example.org/paper", false); err == nil {

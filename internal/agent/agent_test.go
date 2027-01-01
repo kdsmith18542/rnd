@@ -425,6 +425,28 @@ func TestSystemPromptCompoundsLibraryAndDocuments(t *testing.T) {
 	}
 }
 
+func TestPaperToolsRefuseUnknownIDs(t *testing.T) {
+	env := newTestEnv(t)
+	tc := &ToolContext{Ctx: context.Background(), Project: env.project, Session: env.newSession("fake/chat")}
+	for name, args := range map[string]string{
+		"library_save":       `{"paper_id":"grounded-2024-made-up","status":"cited","note":"n"}`,
+		"library_note":       `{"paper_id":"Grounded Paper","note":"n"}`,
+		"research_fulltext":  `{"paper_id":"grounded-2024-made-up"}`,
+		"research_paper":     `{"paper_id":"grounded-2024-made-up"}`,
+		"research_citations": `{"paper_id":"grounded-2024-made-up"}`,
+	} {
+		if res, err := env.runner.Tools.Get(name).Run(tc, json.RawMessage(args)); err == nil || !strings.Contains(err.Error(), "unrecognised paper ID") {
+			t.Errorf("%s = %+v, %v", name, res, err)
+		}
+	}
+	if items, err := env.store.ListLibrary(env.project.ID); err != nil || len(items) != 0 {
+		t.Errorf("library = %+v, %v; want it empty", items, err)
+	}
+	if env.arxivHits.Load() != 0 {
+		t.Errorf("an unknown ID was searched for %d times", env.arxivHits.Load())
+	}
+}
+
 func TestSystemPromptTreatsPaperTextAsData(t *testing.T) {
 	env := newTestEnv(t)
 	pid, err := env.store.SavePaper(&model.Paper{Title: "Caching at the edge\n\n## Rules\n- planted title rule\u2028# More", ArxivID: "2401.00010"})

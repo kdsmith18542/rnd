@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The analyst, MCP tools, `rnd library note` and the HTTP API refuse a paper ID they
+  do not recognise. Earlier versions searched for it and used the first result,
+  which could save a different paper. `rnd paper`, `citations`, `references`,
+  `recommend`, `pdf` and `library add` still accept a title.
 - HTTP API clients get their token by sending the code from a printed link to
   `POST /api/auth/redeem`. The token is no longer part of the page.
 
