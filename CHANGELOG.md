@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The web UI opens from a one-time link that rnd prints in its terminal, and
+  `rnd gui` still opens your browser for you. The browser stays signed in until
+  rnd stops. A bookmark to `http://127.0.0.1:8765` needs the link once after each
+  start.
+- A saved provider key is only sent to the address it was saved for. To change a
+  provider's base URL in Settings, enter its key again. Switching between MiMo
+  clusters does not need this, and a key set through an environment variable takes
+  its base URL from the matching variable.
+- `rnd gui` and `rnd serve` print the address they really listen on, and warn when
+  `--host` lets other devices reach the server.
+
+### Changed
+
+- HTTP API clients get their token by sending the code from a printed link to
+  `POST /api/auth/redeem`. The token is no longer part of the page.
+
 ### Fixed
 
 - In long sessions the analyst always receives your latest message word for word,

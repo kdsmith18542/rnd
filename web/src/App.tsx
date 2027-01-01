@@ -7,6 +7,7 @@ import {
   FileText,
   FlaskConical,
   Folder,
+  KeyRound,
   Loader2,
   MessagesSquare,
   Plus,
@@ -14,7 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api, errorMessage } from './api';
+import { ApiError, api, errorMessage } from './api';
 import { onRndEvent } from './events';
 import type { ModelInfo, Project, ProviderStatus, PublicConfig, RndDocumentUpdate, Tab } from './types';
 import ResearchView from './components/ResearchView';
@@ -81,6 +82,7 @@ export default function App() {
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [bootError, setBootError] = useState('');
+  const [signedOut, setSignedOut] = useState(false);
   const [toast, setToast] = useState<{ text: string; kind: ToastKind } | null>(null);
   const [docVersion, setDocVersion] = useState(0);
   const [addOpen, setAddOpen] = useState(false);
@@ -131,8 +133,10 @@ export default function App() {
       setProjects(list);
       setProjectId((prev) => (prev && list.some((p) => p.id === prev) ? prev : list[0]?.id || ''));
       setBootError('');
+      setSignedOut(false);
       void refreshModels();
     } catch (err) {
+      setSignedOut(err instanceof ApiError && err.status === 401);
       setBootError(errorMessage(err));
     }
   }, [refreshModels]);
@@ -209,6 +213,21 @@ export default function App() {
     } catch (err) {
       showToast(errorMessage(err), 'error');
     }
+  }
+
+  if (signedOut) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-card">
+          <KeyRound size={26} />
+          <h2>Open rnd from its link</h2>
+          <p>
+            This browser is not signed in to the running rnd. Open the link that rnd printed in its terminal.
+            Each link works once, and a new one is printed after it is used.
+          </p>
+        </div>
+      </div>
+    );
   }
 
   if (bootError) {

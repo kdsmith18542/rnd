@@ -172,10 +172,10 @@ func TestAuthTokenAndStatic(t *testing.T) {
 		t.Fatalf("unknown api route: %d", code)
 	}
 
-	// The index page bootstraps the token for the browser UI (no auth needed for static files).
+	// Static files need no auth, so they must not carry the token.
 	code, raw = s.req(http.MethodGet, "/", "", nil)
-	if code != http.StatusOK || !strings.Contains(string(raw), `window.__RND_TOKEN__="test-token"`) {
-		t.Fatalf("index: %d, has token: %v", code, strings.Contains(string(raw), "__RND_TOKEN__"))
+	if code != http.StatusOK || strings.Contains(string(raw), s.token) {
+		t.Fatalf("index: %d, has token: %v", code, strings.Contains(string(raw), s.token))
 	}
 	if code, _ := s.req(http.MethodGet, "/some/client/route", "", nil); code != http.StatusOK {
 		t.Fatalf("SPA fallback: %d", code)
@@ -635,7 +635,7 @@ func TestHostAndOriginChecks(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-	// DNS rebinding: a foreign name must not get the index page (it embeds the token).
+	// DNS rebinding: a foreign name must not be served.
 	for _, host := range []string{"evil.example", "evil.example:8765", "127.0.0.1.evil.example", "localhost.evil.example"} {
 		if code := do("/", host, ""); code != http.StatusForbidden {
 			t.Errorf("host %q: %d, want 403", host, code)
@@ -741,39 +741,16 @@ func FuzzOriginAllowed(f *testing.F) {
 	})
 }
 
-func TestSecurityHeadersAndCSPNonce(t *testing.T) {
+func TestSecurityHeaders(t *testing.T) {
 	s := newTestServer(t, false)
-	fetch := func() (*http.Response, string) {
-		t.Helper()
-		resp, err := http.Get(s.ts.URL + "/")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		raw, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("GET / = %d", resp.StatusCode)
-		}
-		return resp, string(raw)
+	resp, err := http.Get(s.ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
 	}
-	nonceOf := func(csp string) string {
-		t.Helper()
-		const marker = "'nonce-"
-		i := strings.Index(csp, marker)
-		if i < 0 {
-			t.Fatalf("CSP has no nonce: %q", csp)
-		}
-		rest := csp[i+len(marker):]
-		j := strings.IndexByte(rest, '\'')
-		if j <= 0 {
-			t.Fatalf("malformed nonce in CSP: %q", csp)
-		}
-		return rest[:j]
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / = %d", resp.StatusCode)
 	}
-	resp1, body1 := fetch()
 	for h, want := range map[string]string{
 		"X-Content-Type-Options":       "nosniff",
 		"Referrer-Policy":              "no-referrer",
@@ -781,32 +758,98 @@ func TestSecurityHeadersAndCSPNonce(t *testing.T) {
 		"Cross-Origin-Opener-Policy":   "same-origin",
 		"Cross-Origin-Resource-Policy": "same-origin",
 	} {
-		if got := resp1.Header.Get(h); got != want {
+		if got := resp.Header.Get(h); got != want {
 			t.Errorf("%s = %q, want %q", h, got, want)
 		}
 	}
-	csp := resp1.Header.Get("Content-Security-Policy")
-	for _, want := range []string{"default-src 'self'", "object-src 'none'", "frame-ancestors 'none'", "script-src 'self' 'nonce-"} {
+	csp := resp.Header.Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'self'", "object-src 'none'", "frame-ancestors 'none'", "script-src 'self';"} {
 		if !strings.Contains(csp, want) {
 			t.Errorf("CSP %q missing %q", csp, want)
 		}
 	}
-	nonce1 := nonceOf(csp)
-	if !strings.Contains(body1, `nonce="`+nonce1+`"`) {
-		t.Errorf("index script tag does not carry CSP nonce %q", nonce1)
+}
+
+func TestAccessLinks(t *testing.T) {
+	s := newTestServer(t, false)
+	redeem := func(link string) (int, string) {
+		t.Helper()
+		_, code, ok := strings.Cut(link, "/#code=")
+		if !ok {
+			t.Fatalf("link = %q", link)
+		}
+		status, raw := s.req(http.MethodPost, "/api/auth/redeem", "", map[string]string{"code": code})
+		var res struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(raw, &res)
+		return status, res.Token
 	}
-	if strings.Contains(body1, "__RND_NONCE__") {
-		t.Error("index still contains nonce placeholder")
+	used := 0
+	link := s.app.AccessLink(s.ts.URL, 0, func() { used++ })
+	if status, token := redeem(link); status != http.StatusOK || token != s.token || used != 1 {
+		t.Fatalf("first use: %d, right token: %v, callbacks: %d", status, token == s.token, used)
 	}
-	if !strings.Contains(body1, `window.__RND_TOKEN__="test-token"`) {
-		t.Error("index lost bootstrap token")
+	if status, token := redeem(link); status != http.StatusUnauthorized || token != "" || used != 1 {
+		t.Fatalf("second use: %d, token %q, callbacks: %d", status, token, used)
 	}
-	resp2, _ := fetch()
-	nonce2 := nonceOf(resp2.Header.Get("Content-Security-Policy"))
-	resp3, _ := fetch()
-	nonce3 := nonceOf(resp3.Header.Get("Content-Security-Policy"))
-	if nonce3 == nonce2 || nonce3 == nonce1 {
-		t.Errorf("CSP nonces were not unique: %q %q %q", nonce1, nonce2, nonce3)
+	if status, token := redeem(s.app.AccessLink(s.ts.URL, time.Nanosecond, nil)); status != http.StatusUnauthorized || token != "" {
+		t.Fatalf("expired link: %d, token %q", status, token)
+	}
+	if status, token := redeem("/#code="); status != http.StatusUnauthorized || token != "" {
+		t.Fatalf("empty code: %d, token %q", status, token)
+	}
+	if status, _ := s.req(http.MethodPut, "/api/auth/redeem", "", map[string]string{"code": "x"}); status == http.StatusOK {
+		t.Fatal("PUT was accepted")
+	}
+}
+
+func TestSavedKeyStaysWithItsAddress(t *testing.T) {
+	s := newTestServer(t, false)
+	put := func(body map[string]any) (int, string) {
+		code, raw := s.req(http.MethodPut, "/api/config", s.token, body)
+		return code, string(raw)
+	}
+	for _, p := range []struct{ key, url string }{
+		{"opencode_api_key", "opencode_base_url"},
+		{"openrouter_api_key", "openrouter_base_url"},
+		{"mimo_api_key", "mimo_base_url"},
+	} {
+		if code, raw := put(map[string]any{p.key: "made-up-key-1"}); code != http.StatusOK {
+			t.Fatalf("save key: %d %s", code, raw)
+		}
+		before := s.cfg.Get()
+		code, raw := put(map[string]any{p.url: "http://127.0.0.1:9/v1", "default_model": "changed"})
+		if code != http.StatusBadRequest || !strings.Contains(raw, "key again") {
+			t.Errorf("%s alone: %d %s", p.url, code, raw)
+		}
+		if after := s.cfg.Get(); after.DefaultModel != before.DefaultModel || after.OpenCodeBaseURL != before.OpenCodeBaseURL || after.OpenRouterBaseURL != before.OpenRouterBaseURL || after.MimoBaseURL != before.MimoBaseURL {
+			t.Errorf("%s: a refused change was partly saved", p.url)
+		}
+		if code, raw := put(map[string]any{p.url: "http://127.0.0.1:9/v1", p.key: "made-up-key-2"}); code != http.StatusOK {
+			t.Errorf("%s with a new key: %d %s", p.url, code, raw)
+		}
+		if code, raw := put(map[string]any{p.url: "http://127.0.0.1:10/v1", p.key: ""}); code != http.StatusOK || !strings.Contains(raw, `"`+p.key+`_set":false`) {
+			t.Errorf("%s with the key removed: %d %s", p.url, code, raw)
+		}
+		if code, raw := put(map[string]any{p.url: "", p.key: ""}); code != http.StatusOK {
+			t.Errorf("%s reset: %d %s", p.url, code, raw)
+		}
+	}
+
+	// A provider's own clusters can be switched without entering the key again.
+	if code, raw := put(map[string]any{"mimo_api_key": "made-up-key-3"}); code != http.StatusOK {
+		t.Fatalf("save key: %d %s", code, raw)
+	}
+	if code, raw := put(map[string]any{"mimo_base_url": "https://token-plan-ams.xiaomimimo.com/v1/"}); code != http.StatusOK {
+		t.Errorf("switch cluster: %d %s", code, raw)
+	}
+
+	// A key from the environment cannot be redirected, even with a new saved key.
+	t.Setenv("OPENROUTER_API_KEY", "made-up-env-key")
+	code, raw := put(map[string]any{"openrouter_base_url": "http://127.0.0.1:9/v1", "openrouter_api_key": "made-up-key-4"})
+	if code != http.StatusBadRequest || !strings.Contains(raw, "RND_OPENROUTER_BASE_URL") {
+		t.Errorf("environment key: %d %s", code, raw)
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 
 func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/health", a.handleHealth)
+	mux.HandleFunc("POST "+redeemPath, a.handleRedeem)
 	mux.HandleFunc("GET /api/config", a.handleGetConfig)
 	mux.HandleFunc("PUT /api/config", a.handlePutConfig)
 	mux.HandleFunc("GET /api/providers", a.handleProviders)
@@ -189,6 +190,7 @@ func (a *App) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, err := a.Cfg.Update(func(c *config.Config) error {
+		prev := *c
 		set := func(dst *string, v *string) {
 			if v != nil {
 				*dst = strings.TrimSpace(*v)
@@ -218,8 +220,17 @@ func (a *App) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		if u.EnableMock != nil {
 			c.EnableMock = *u.EnableMock
 		}
-		return nil
+		return config.CheckKeyAddresses(&prev, c, map[string]bool{
+			"opencode_api_key":   u.OpenCodeAPIKey != nil,
+			"openrouter_api_key": u.OpenRouterAPIKey != nil,
+			"mimo_api_key":       u.MimoAPIKey != nil,
+		})
 	})
+	var keyAddress *config.KeyAddressError
+	if errors.As(err, &keyAddress) {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
