@@ -2870,6 +2870,7 @@ a:hover {
   .research-view .result-col {
     width: auto;
     flex: 1;
+    min-width: 0; /* long journal names must shrink, not widen the page */
     border-right: none;
   }
   .research-view.has-selection .result-col {

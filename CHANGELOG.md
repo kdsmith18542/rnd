@@ -100,6 +100,7 @@ Projects, libraries, documents and settings are kept. Then check what applies to
 - BibTeX export: `~`, `^` and `\` appear as typed instead of as accents and line breaks,
   and a single `{` or `}` in a title or link no longer breaks the entry.
 - Failed tool calls in the Analyst tab are still marked as failed after a reload.
+- Search results no longer run off the right edge in windows up to 1040 px wide.
 - Styles inside a document or reply no longer change the look of the page.
 - Requests to providers and research sources carry the real rnd version.
 
