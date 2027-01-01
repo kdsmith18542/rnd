@@ -27,10 +27,11 @@ import (
 // projectAccess decides which files of one project the analyst may read.
 type projectAccess struct {
 	ctx      context.Context
-	root     string            // absolute, symlinks resolved
-	linked   []*model.Source   // folders linked to the project; they never overlap
-	repos    map[string]string // directory -> nearest git repository root, "" for none
-	skipRepo map[string]bool   // repositories above root that ignore root itself
+	root     string                   // absolute, symlinks resolved
+	linked   []*model.Source          // folders linked to the project; they never overlap
+	repos    map[string]string        // directory -> nearest git repository root, "" for none
+	skipRepo map[string]bool          // repositories above root that ignore root itself
+	covered  map[string]*model.Source // absolute path -> linked folder holding it, nil for none
 }
 
 func newProjectAccess(ctx context.Context, st *store.Store, pr *model.Project) (*projectAccess, error) {
@@ -44,7 +45,7 @@ func newProjectAccess(ctx context.Context, st *store.Store, pr *model.Project) (
 			return nil, fmt.Errorf("cannot tell which linked folders are private: %w", err)
 		}
 	}
-	return &projectAccess{ctx: ctx, root: root, linked: linked, repos: map[string]string{}, skipRepo: map[string]bool{}}, nil
+	return &projectAccess{ctx: ctx, root: root, linked: linked, repos: map[string]string{}, skipRepo: map[string]bool{}, covered: map[string]*model.Source{}}, nil
 }
 
 func privateError(rel, why string) error {
@@ -53,13 +54,66 @@ func privateError(rel, why string) error {
 
 // linkedFolder returns the linked folder holding a project path, if any.
 func (a *projectAccess) linkedFolder(rel string) *model.Source {
-	abs := filepath.Join(a.root, filepath.FromSlash(rel))
+	if len(a.linked) == 0 {
+		return nil
+	}
+	return a.linkedAt(filepath.Join(a.root, filepath.FromSlash(rel)))
+}
+
+// linkedAt is source.Covers for many paths: folders are looked up once.
+func (a *projectAccess) linkedAt(abs string) *model.Source {
+	if src, ok := a.covered[abs]; ok {
+		return src
+	}
+	var found *model.Source
 	for _, src := range a.linked {
-		if source.Covers(src, abs) {
-			return src
+		if src.Kind == model.SourceKindFolder && source.SameFolder(src.Location, abs) {
+			found = src
+			break
 		}
 	}
-	return nil
+	if parent := filepath.Dir(abs); found == nil && parent != abs {
+		found = a.linkedAt(parent)
+	}
+	a.covered[abs] = found
+	return found
+}
+
+// onDisk returns full as the disk spells it, so that git's rules, which may be
+// case-sensitive, apply to a path asked for as NOTES/Plan.md too. Parts that do
+// not exist are kept.
+func (a *projectAccess) onDisk(full string) string {
+	rel, err := filepath.Rel(a.root, full)
+	if err != nil || rel == "." {
+		return full
+	}
+	dir := a.root
+	for _, name := range strings.Split(rel, string(filepath.Separator)) {
+		dir = filepath.Join(dir, nameOnDisk(dir, name))
+	}
+	return dir
+}
+
+func nameOnDisk(dir, name string) string {
+	want, err := os.Lstat(filepath.Join(dir, name))
+	if err != nil {
+		return name
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return name
+	}
+	for _, e := range entries {
+		if e.Name() == name {
+			return name
+		}
+	}
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && os.SameFile(info, want) {
+			return e.Name()
+		}
+	}
+	return name
 }
 
 // open resolves a requested path and refuses it when it is private. An ignored
@@ -70,6 +124,10 @@ func (a *projectAccess) open(requested string) (full, rel, note string, err erro
 	full, rel, err = resolveInside(a.root, requested)
 	if err != nil {
 		return "", "", "", err
+	}
+	full = a.onDisk(full)
+	if r, rerr := filepath.Rel(a.root, full); rerr == nil {
+		rel = filepath.ToSlash(r)
 	}
 	// The requested name matters too: .env may be a link to another file.
 	isSecret := source.IsSecret

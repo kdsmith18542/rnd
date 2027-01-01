@@ -60,9 +60,39 @@ func within(root, p string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// SameFolder reports whether two absolute paths name the same folder. Names
+// alone are not enough: on a disk that ignores case, as most Mac disks do,
+// Notes and NOTES are one folder.
+func SameFolder(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	return err == nil && os.SameFile(ai, bi)
+}
+
+// inFolder reports whether an absolute path is folder itself or below it.
+func inFolder(folder, abs string) bool {
+	if within(folder, abs) {
+		return true
+	}
+	for p := abs; ; p = filepath.Dir(p) {
+		if SameFolder(folder, p) {
+			return true
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
+}
+
 // Covers reports whether an absolute path is in the source's folder.
 func Covers(src *model.Source, abs string) bool {
-	return src.Kind == model.SourceKindFolder && within(src.Location, abs)
+	return src.Kind == model.SourceKindFolder && inFolder(src.Location, abs)
 }
 
 // Includes reports whether the source indexes files with this name.
@@ -160,7 +190,7 @@ func Link(ctx context.Context, st *store.Store, pr *model.Project, dir string, o
 	}
 	for _, other := range existing {
 		// One file must have one answer to "may AI read this?".
-		if Covers(other, abs) || within(abs, other.Location) {
+		if Covers(other, abs) || inFolder(abs, other.Location) {
 			return nil, nil, fmt.Errorf("%s overlaps a folder that is already linked: %s (%s)", abs, other.Location, other.ID)
 		}
 	}

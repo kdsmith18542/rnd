@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `application_default_credentials.json`, `.vault-token`, `.yarnrc.yml`, `kubeconfig`,
   Cargo credentials and the GitHub CLI's `hosts.yml`. See
   [private files](docs/ANALYST.md#private-files).
+- On disks that ignore upper and lower case, which is usual on a Mac, private files and
+  linked folders are recognised however their name is written.
 
 ### Changed
 
