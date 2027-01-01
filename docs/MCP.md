@@ -16,10 +16,11 @@ claude mcp add --scope user rnd -- rnd mcp        # Claude Code
 
 After upgrading `rnd`, restart the harness so it launches the new version.
 
-The default project for library and document tools is the directory the server
-is started in; pass `--project` to pin one, and include `"project"` in a tool
-call to override it. Starting the server or reading does not register a folder
-as a project; the first `save_to_library` or `add_library_note` call does.
+The default project for library and document tools is the one passed with
+`--project`, then `RND_PROJECT`, then the configured default project, then the
+directory the server is started in. Include `"project"` in a tool call to
+override it. Starting the server or reading does not register a folder as a project;
+the first `save_to_library` or `add_library_note` call does.
 
 With a query, `get_fulltext` returns each matching excerpt as
 `{"page": <PDF page>, "text": "..."}`.
