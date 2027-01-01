@@ -46,13 +46,13 @@ Download the latest Linux or macOS binary (`amd64` or `arm64`) from
 
 ```bash
 sha256sum --ignore-missing -c checksums.txt   # on macOS: shasum -a 256 --ignore-missing -c checksums.txt
-tar -xzf rnd_0.3.4_linux_amd64.tar.gz   # choose your OS/arch
-cd rnd_0.3.4_linux_amd64
+tar -xzf rnd_0.4.0_linux_amd64.tar.gz   # choose your OS/arch
+cd rnd_0.4.0_linux_amd64
 ./rnd gui
 ```
 
 With the GitHub CLI you can also verify that the file was built by this repository:
-`gh attestation verify rnd_0.3.4_linux_amd64.tar.gz --repo kdsmith18542/rnd`.
+`gh attestation verify rnd_0.4.0_linux_amd64.tar.gz --repo kdsmith18542/rnd`.
 
 `rnd gui` opens the workbench in your browser. It also prints a link that signs in
 one other browser; a new link is printed after each use.
