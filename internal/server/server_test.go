@@ -390,6 +390,22 @@ func TestResearchLibraryAndDocumentsFlow(t *testing.T) {
 	if err != nil || string(raw) != doc.Content {
 		t.Fatalf("exported file = %q, %v", raw, err)
 	}
+	// A file edited in the project is replaced only on request.
+	if err := os.WriteFile(exported, []byte("edited by hand"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, res = s.jsonReq(http.MethodPost, "/api/documents/"+doc.ID+"/export", nil); code != http.StatusConflict {
+		t.Fatalf("export over an edited file: %d %v", code, res)
+	}
+	if raw, _ := os.ReadFile(exported); string(raw) != "edited by hand" {
+		t.Fatalf("edited file = %q", raw)
+	}
+	if code, res = s.jsonReq(http.MethodPost, "/api/documents/"+doc.ID+"/export", map[string]any{"overwrite": true}); code != http.StatusOK {
+		t.Fatalf("export with overwrite: %d %v", code, res)
+	}
+	if raw, _ := os.ReadFile(exported); string(raw) != doc.Content {
+		t.Fatalf("replaced file = %q", raw)
+	}
 	// Download works with a query token (used by plain links in the browser).
 	code, raw = s.req(http.MethodGet, "/api/documents/"+doc.ID+"/download?token="+s.token, "", nil)
 	if code != http.StatusOK || string(raw) != doc.Content {

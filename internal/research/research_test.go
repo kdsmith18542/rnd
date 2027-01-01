@@ -8,6 +8,7 @@ import (
 	"github.com/kdsmith18542/rnd/internal/model"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -389,12 +390,12 @@ func TestRelatedAndRecommendFallBackToOpenAlex(t *testing.T) {
 
 func TestExcerptsAndTruncate(t *testing.T) {
 	text := "Intro paragraph about compilers.\n\nRetrieval augmented generation improves code generation by fetching evidence. This paragraph has both terms.\n\nAnother paragraph mentions retrieval only.\n\n12\n\nFinal retrieval augmented generation note."
-	ex := FindExcerpts(text, "retrieval augmented generation", 2)
+	ex := FindPageExcerpts(text, "retrieval augmented generation", 2)
 	if len(ex) != 2 {
 		t.Fatalf("excerpts = %v", ex)
 	}
-	if !strings.Contains(ex[0], "improves code generation") {
-		t.Fatalf("top excerpt = %q", ex[0])
+	if !strings.Contains(ex[0].Text, "improves code generation") {
+		t.Fatalf("top excerpt = %q", ex[0].Text)
 	}
 	if got := TruncateText("hello world", 5); got != "hello…" {
 		t.Fatalf("TruncateText = %q", got)
@@ -402,7 +403,7 @@ func TestExcerptsAndTruncate(t *testing.T) {
 	if got := TruncateText("hello", 10); got != "hello" {
 		t.Fatalf("TruncateText short = %q", got)
 	}
-	if len(FindExcerpts(text, "zzz", 3)) != 0 {
+	if len(FindPageExcerpts(text, "zzz", 3)) != 0 {
 		t.Fatal("expected no excerpts")
 	}
 }
@@ -644,6 +645,7 @@ func TestFetchPDFFallsBackToArxiv(t *testing.T) {
 	}))
 	defer files.Close()
 	svc.ArxivPDFBaseURL = files.URL + "/arxiv"
+	svc.dl = newPDFClient(func(netip.Addr) bool { return true })
 	if _, err := st.SavePaper(&model.Paper{Title: "Blocked", ArxivID: "2401.00055", PDFURL: files.URL + "/publisher"}); err != nil {
 		t.Fatal(err)
 	}
@@ -704,9 +706,6 @@ func TestPageExcerpts(t *testing.T) {
 	if ex[1].Page != 2 || !strings.Contains(ex[1].Text, "acceptance rates") {
 		t.Errorf("excerpt 1 = %+v", ex[1])
 	}
-	if flat := FindExcerpts(text, "retrieval augmented generation", 2); len(flat) != 2 || flat[0] != ex[0].Text || flat[1] != ex[1].Text {
-		t.Errorf("FindExcerpts = %v", flat)
-	}
 	if got := FindPageExcerpts(text, "zzz", 3); len(got) != 0 {
 		t.Errorf("unexpected excerpts: %+v", got)
 	}
@@ -715,5 +714,27 @@ func TestPageExcerpts(t *testing.T) {
 	ex = FindPageExcerpts(edge, "match", 1)
 	if len(ex) != 1 || ex[0].Page != 1 || strings.Contains(ex[0].Text, "continuation") {
 		t.Errorf("cross-page merge = %+v", ex)
+	}
+}
+
+func TestPDFTextHasATimeLimit(t *testing.T) {
+	bin := t.TempDir()
+	// The child process keeps the output open after the script is stopped.
+	if err := os.WriteFile(filepath.Join(bin, "pdftotext"), []byte("#!/bin/sh\nsleep 30 &\nwait\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	defer func(d time.Duration) { pdfTextTimeout = d }(pdfTextTimeout)
+	pdfTextTimeout = 100 * time.Millisecond
+
+	start := time.Now()
+	err := extractPDFText(context.Background(), "in.pdf", filepath.Join(t.TempDir(), "out.txt"))
+	if err == nil || !strings.Contains(err.Error(), "did not finish within") || time.Since(start) > 10*time.Second {
+		t.Fatalf("err = %v after %s", err, time.Since(start))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := extractPDFText(ctx, "in.pdf", filepath.Join(t.TempDir(), "out.txt")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: %v", err)
 	}
 }

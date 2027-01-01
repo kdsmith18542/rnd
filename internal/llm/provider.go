@@ -12,7 +12,11 @@ import (
 
 	"github.com/kdsmith18542/rnd/internal/config"
 	"github.com/kdsmith18542/rnd/internal/model"
+	"github.com/kdsmith18542/rnd/internal/version"
 )
+
+// userAgent identifies rnd to model providers.
+var userAgent = "rnd/" + version.Version
 
 type ToolDef struct {
 	Name        string

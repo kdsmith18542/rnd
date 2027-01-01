@@ -144,12 +144,12 @@ func (s *Service) downloadPDF(ctx context.Context, pdfURL, dest string) error {
 	req.Header.Set("Accept", "application/pdf,*/*;q=0.8")
 	resp, err := s.dl.Do(req)
 	if err != nil {
-		return fmt.Errorf("download PDF: %w", err)
+		return fmt.Errorf("download PDF from %s: %w", pdfURL, fetchProblem(err))
 	}
 	defer resp.Body.Close()
+	// Errors reach the model, so they never quote what the server sent.
 	if resp.StatusCode != 200 {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("download PDF: HTTP %d from %s (%s)", resp.StatusCode, pdfURL, truncate(extractErrorMessage(string(snippet)), 160))
+		return fmt.Errorf("download PDF: HTTP %d from %s", resp.StatusCode, pdfURL)
 	}
 	// A unique temp name keeps parallel downloads of one paper from clobbering each other.
 	f, err := os.CreateTemp(filepath.Dir(dest), filepath.Base(dest)+".*.tmp")
@@ -162,7 +162,11 @@ func (s *Service) downloadPDF(ctx context.Context, pdfURL, dest string) error {
 	closeErr := f.Close()
 	if copyErr != nil {
 		os.Remove(tmp)
-		return fmt.Errorf("download PDF: %w", copyErr)
+		var local *os.PathError // writing the file failed, not the download
+		if errors.As(copyErr, &local) {
+			return fmt.Errorf("save PDF: %w", copyErr)
+		}
+		return fmt.Errorf("download PDF from %s: %w", pdfURL, fetchProblem(copyErr))
 	}
 	if closeErr != nil {
 		os.Remove(tmp)
@@ -183,8 +187,10 @@ func (s *Service) downloadPDF(ctx context.Context, pdfURL, dest string) error {
 	}
 	if string(head) != "%PDF-" {
 		os.Remove(tmp)
-		ct := resp.Header.Get("Content-Type")
-		return fmt.Errorf("URL did not return a PDF (content-type %q): %s", ct, pdfURL)
+		if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html") {
+			return fmt.Errorf("URL returned a web page instead of a PDF: %s", pdfURL)
+		}
+		return fmt.Errorf("URL did not return a PDF: %s", pdfURL)
 	}
 	return os.Rename(tmp, dest)
 }
@@ -207,6 +213,10 @@ func cleanPDFText(s string) string {
 // ErrNoPDFTool means PDF text cannot be extracted on this machine.
 var ErrNoPDFTool = errors.New("pdftotext not found: install poppler-utils (e.g. `sudo apt install poppler-utils`) to extract PDF text")
 
+// pdfTextTimeout limits pdftotext, which can run forever on a damaged file. It
+// is shortened in tests.
+var pdfTextTimeout = 2 * time.Minute
+
 func extractPDFText(ctx context.Context, pdfPath, txtPath string) error {
 	bin, err := exec.LookPath("pdftotext")
 	if err != nil {
@@ -219,9 +229,18 @@ func extractPDFText(ctx context.Context, pdfPath, txtPath string) error {
 	tmp := f.Name()
 	f.Close()
 	defer os.Remove(tmp)
-	cmd := exec.CommandContext(ctx, bin, "-layout", pdfPath, tmp)
+	cctx, cancel := context.WithTimeout(ctx, pdfTextTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, bin, "-layout", pdfPath, tmp)
+	cmd.WaitDelay = 2 * time.Second // do not wait for output held open by a child process
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if cctx.Err() != nil {
+			return fmt.Errorf("pdftotext did not finish within %s", pdfTextTimeout)
+		}
 		return fmt.Errorf("pdftotext failed: %v (%s)", err, truncate(strings.TrimSpace(string(out)), 300))
 	}
 	raw, err := os.ReadFile(tmp)
@@ -246,9 +265,7 @@ func ExtractPDF(ctx context.Context, pdf []byte) (string, error) {
 	if err := os.WriteFile(in, pdf, 0o600); err != nil {
 		return "", err
 	}
-	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	if err := extractPDFText(cctx, in, out); err != nil {
+	if err := extractPDFText(ctx, in, out); err != nil {
 		return "", err
 	}
 	raw, err := os.ReadFile(out)

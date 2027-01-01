@@ -22,6 +22,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   new `content_notice` field.
 - `rnd gui` and `rnd serve` print the address they really listen on, and warn when
   `--host` lets other devices reach the server.
+- Exporting a document no longer follows symbolic links. If `rnd-docs`, or the file in
+  it, is a link, the export is refused; choose the destination with
+  `rnd doc export -o` instead.
+- PDF downloads connect only to public internet addresses, and this is checked again
+  after every redirect. Proxies set through `HTTPS_PROXY` keep working. Download
+  errors no longer include text from the server's reply.
+- More credential files are withheld from the analyst and left out of linked folders,
+  even if git tracks them: `*.tfvars`, `secrets.yaml`, service account keys,
+  `application_default_credentials.json`, `.vault-token`, `.yarnrc.yml`, `kubeconfig`,
+  Cargo credentials and the GitHub CLI's `hosts.yml`. See
+  [private files](docs/ANALYST.md#private-files).
+- On disks that ignore upper and lower case, which is usual on a Mac, private files and
+  linked folders are recognised however their name is written.
 
 ### Changed
 
@@ -31,6 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `recommend`, `pdf` and `library add` still accept a title.
 - HTTP API clients get their token by sending the code from a printed link to
   `POST /api/auth/redeem`. The token is no longer part of the page.
+- Exporting a document keeps a file in `rnd-docs` that you edited since its last
+  export. The web UI asks before replacing it, `rnd doc export` needs `--force`, and
+  the HTTP API answers `409` unless `overwrite` is set. `-o` still replaces the file
+  you name.
+- The MCP tool `get_fulltext` returns excerpts as objects with `page` and `text` instead
+  of plain strings, and adds `pages`.
 
 ### Fixed
 
@@ -42,6 +61,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In long sessions the analyst always receives your latest message word for word,
   and keeps the results of the tool calls it is working on. Results too large for
   the model's context are shortened with a note instead of being left out.
+- A session no longer hangs when a model provider stops sending: the request ends with
+  an error after 5 minutes without data. Extracting text from one PDF is limited to
+  two minutes everywhere.
+- Saving settings in the web UI no longer undoes changes made meanwhile with
+  `rnd config set`, such as a new key.
+- `rnd mcp` runs research calls side by side and honours cancellations, so one slow
+  paper no longer blocks a coding agent's other requests. Responses can arrive in a
+  different order than the requests; clients match them by ID.
+- A reply that the model could not finish because of its output limit ends with a note
+  saying so.
+- `project_search` counts all matching lines instead of at most 10 per file, says when it
+  lists only some of them, and spreads a limited list over the files.
+- BibTeX export: `~`, `^` and `\` appear as typed instead of as accents and line breaks,
+  and a single `{` or `}` in a title or link no longer breaks the entry.
+- Failed tool calls in the Analyst tab are still marked as failed after a reload.
+- Styles inside a document or reply no longer change the look of the page.
+- Requests to providers and research sources carry the real rnd version.
 
 ## [0.3.4] - 2026-12-31
 

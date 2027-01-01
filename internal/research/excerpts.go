@@ -106,21 +106,6 @@ func FindPageExcerpts(text, query string, max int) []PageExcerpt {
 	return out
 }
 
-// FindExcerpts returns up to max paragraphs from text that best match the
-// query terms, in document order. It is a lightweight keyword search used to
-// pull relevant passages out of extracted paper text.
-func FindExcerpts(text, query string, max int) []string {
-	pageExcerpts := FindPageExcerpts(text, query, max)
-	if len(pageExcerpts) == 0 {
-		return nil
-	}
-	out := make([]string, len(pageExcerpts))
-	for i, e := range pageExcerpts {
-		out[i] = e.Text
-	}
-	return out
-}
-
 // SplitParagraphs splits extracted PDF text into paragraph-like chunks,
 // dropping blank lines and bare page numbers.
 func SplitParagraphs(text string) []string {

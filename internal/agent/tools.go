@@ -1076,7 +1076,7 @@ func (tb *Toolbox) projectSearchTool() *Tool {
 				return nil, err
 			}
 			if bin, err := exec.LookPath("rg"); err == nil {
-				cmdArgs := []string{"--no-config", "--with-filename", "--null", "--line-number", "--no-heading", "--color=never", "--max-columns=300", "--max-columns-preview", "--max-filesize=2M", "--max-count=10"}
+				cmdArgs := []string{"--no-config", "--with-filename", "--null", "--line-number", "--no-heading", "--color=never", "--max-columns=300", "--max-columns-preview", "--max-filesize=2M", "--max-count=1000"}
 				if !a.CaseSensitive {
 					cmdArgs = append(cmdArgs, "-i")
 				}
@@ -1100,11 +1100,11 @@ func (tb *Toolbox) projectSearchTool() *Tool {
 					}
 					raw += "\n" + more
 				}
-				lines, err := access.visibleMatches(raw)
+				matches, err := access.visibleMatches(raw)
 				if err != nil {
 					return nil, err
 				}
-				return tb.formatSearchMatches(lines, a.MaxResults, note), nil
+				return tb.formatSearchMatches(matches, a.MaxResults, note), nil
 			}
 			return tb.fallbackSearch(access, searchPath, note, a.Pattern, a.Glob, a.CaseSensitive, a.Literal, a.MaxResults)
 		},
@@ -1180,12 +1180,14 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 	return total, nil
 }
 
+// searchMatch is one matching line; text starts with its line number.
+type searchMatch struct{ rel, text string }
+
 // visibleMatches drops matches in private files from ripgrep --null output
 // ("path NUL line:text"). ripgrep's own ignore rules are not enough: a glob or
 // an explicit path overrides them.
-func (a *projectAccess) visibleMatches(raw string) ([]string, error) {
-	type match struct{ rel, text string }
-	var matches []match
+func (a *projectAccess) visibleMatches(raw string) ([]searchMatch, error) {
+	var matches []searchMatch
 	var rels []string
 	seen := map[string]bool{}
 	for _, line := range strings.Split(raw, "\n") {
@@ -1194,7 +1196,7 @@ func (a *projectAccess) visibleMatches(raw string) ([]string, error) {
 			continue // cut off by the output limit, or a binary-file notice
 		}
 		rel := filepath.ToSlash(filepath.Clean(name))
-		matches = append(matches, match{rel, text})
+		matches = append(matches, searchMatch{rel, text})
 		if !seen[rel] {
 			seen[rel] = true
 			rels = append(rels, rel)
@@ -1208,12 +1210,12 @@ func (a *projectAccess) visibleMatches(raw string) ([]string, error) {
 	for _, rel := range files {
 		allowed[rel] = true
 	}
-	var out []string
-	shown := map[string]bool{}
+	var out []searchMatch
+	shown := map[searchMatch]bool{}
 	for _, m := range matches {
-		if line := m.rel + ":" + m.text; allowed[m.rel] && !shown[line] {
-			shown[line] = true
-			out = append(out, line)
+		if allowed[m.rel] && !shown[m] {
+			shown[m] = true
+			out = append(out, m)
 		}
 	}
 	return out, nil
@@ -1222,18 +1224,18 @@ func (a *projectAccess) visibleMatches(raw string) ([]string, error) {
 // formatSearchMatches must not hint that private files matched, which would let
 // repeated searches guess their contents: with nothing visible the result is
 // the same as for no match at all.
-func (tb *Toolbox) formatSearchMatches(lines []string, max int, private string) *ToolResult {
-	total := 0
+func (tb *Toolbox) formatSearchMatches(matches []searchMatch, max int, private string) *ToolResult {
+	total := len(matches)
+	perFile := matchesPerFile(matches, max)
 	var kept []string
 	chars := 0
-	for _, l := range lines {
-		total++
-		if len(kept) >= max {
+	fromFile := map[string]int{}
+	for _, m := range matches {
+		l := m.rel + ":" + m.text
+		if len(kept) >= max || fromFile[m.rel] >= perFile || chars+len(l) > 24000 && len(kept) > 0 {
 			continue
 		}
-		if chars+len(l) > 24000 && len(kept) > 0 {
-			continue
-		}
+		fromFile[m.rel]++
 		kept = append(kept, l)
 		chars += len(l) + 1
 	}
@@ -1246,9 +1248,29 @@ func (tb *Toolbox) formatSearchMatches(lines []string, max int, private string) 
 	}
 	if total > len(kept) {
 		out["truncated"] = true
-		out["note"] = "Increase max_results or narrow the pattern/path/glob."
+		out["note"] = "More lines match than are listed. Increase max_results, or narrow the pattern, path or glob."
 	}
 	return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"count": len(kept)}}
+}
+
+// matchesPerFile returns how many matches to list from each file so that one
+// file with many of them does not use up the whole limit.
+func matchesPerFile(matches []searchMatch, limit int) int {
+	counts := map[string]int{}
+	for _, m := range matches {
+		counts[m.rel]++
+	}
+	n := 1
+	for ; n < limit; n++ {
+		sum := 0
+		for _, c := range counts {
+			sum += min(c, n+1)
+		}
+		if sum > limit {
+			break
+		}
+	}
+	return n
 }
 
 func (tb *Toolbox) fallbackSearch(access *projectAccess, searchPath, private, pattern, glob string, caseSensitive, literal bool, max int) (*ToolResult, error) {
@@ -1270,7 +1292,7 @@ func (tb *Toolbox) fallbackSearch(access *projectAccess, searchPath, private, pa
 			return nil, fmt.Errorf("invalid glob: %v", err)
 		}
 	}
-	var lines []string
+	var matches []searchMatch
 	err = access.walk(filepath.Join(access.root, filepath.FromSlash(searchPath)), func(rel string) bool {
 		return gre == nil || gre.MatchString(rel) || gre.MatchString(filepath.Base(rel))
 	}, func(rel string) error {
@@ -1289,7 +1311,7 @@ func (tb *Toolbox) fallbackSearch(access *projectAccess, searchPath, private, pa
 		}
 		for i, line := range strings.Split(string(raw), "\n") {
 			if re.MatchString(line) {
-				lines = append(lines, fmt.Sprintf("%s:%d:%s", rel, i+1, truncRunes(strings.TrimRight(line, "\r"), 300)))
+				matches = append(matches, searchMatch{rel, fmt.Sprintf("%d:%s", i+1, truncRunes(strings.TrimRight(line, "\r"), 300))})
 			}
 		}
 		return nil
@@ -1297,7 +1319,7 @@ func (tb *Toolbox) fallbackSearch(access *projectAccess, searchPath, private, pa
 	if err != nil {
 		return nil, err
 	}
-	return tb.formatSearchMatches(lines, max, private), nil
+	return tb.formatSearchMatches(matches, max, private), nil
 }
 
 // ---- GitHub project context tools (read-only) ----

@@ -151,18 +151,28 @@ func LoadManager() (*Manager, error) {
 		dbPath = v
 	}
 	m := &Manager{cfgPath: cfgPath, dataDir: dataDir, dbPath: dbPath}
-	raw, err := os.ReadFile(cfgPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read config %s: %w", cfgPath, err)
+	var err error
+	if m.fileCfg, err = readFile(cfgPath); err != nil {
+		return nil, err
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &m.fileCfg); err != nil {
-			return nil, fmt.Errorf("parse config %s: %w", cfgPath, err)
-		}
-	}
-	m.fileCfg.applyDefaults()
 	m.recompute()
 	return m, nil
+}
+
+// readFile loads the config file; a missing one gives the defaults.
+func readFile(path string) (Config, error) {
+	var c Config
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return c, fmt.Errorf("read config %s: %w", path, err)
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &c); err != nil {
+			return c, fmt.Errorf("parse config %s: %w", path, err)
+		}
+	}
+	c.applyDefaults()
+	return c, nil
 }
 
 func (m *Manager) recompute() {
@@ -179,24 +189,26 @@ func (m *Manager) Get() Config {
 	return m.eff.clone()
 }
 
-// Update mutates the on-disk config via fn, saves it, and refreshes effective values.
+// Update mutates the on-disk config via fn, saves it, and refreshes effective
+// values. The file is read again first, because another rnd process may have
+// changed it since; fn sees those changes.
 func (m *Manager) Update(fn func(*Config) error) (Config, error) {
 	m.mu.Lock()
-	next := m.fileCfg.clone()
+	defer m.mu.Unlock()
+	next, err := readFile(m.cfgPath)
+	if err != nil {
+		return Config{}, err
+	}
 	if err := fn(&next); err != nil {
-		m.mu.Unlock()
 		return Config{}, err
 	}
 	next.applyDefaults()
 	if err := writePrivateJSON(m.cfgPath, &next); err != nil {
-		m.mu.Unlock()
 		return Config{}, err
 	}
 	m.fileCfg = next
 	m.recompute()
-	eff := m.eff.clone()
-	m.mu.Unlock()
-	return eff, nil
+	return m.eff.clone(), nil
 }
 
 func writePrivateJSON(path string, v any) error {
@@ -208,14 +220,20 @@ func writePrivateJSON(path string, v any) error {
 		return err
 	}
 	data = append(data, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	// CreateTemp uses mode 0600 and a name of its own, so two rnd processes
+	// saving at once do not write into the same file.
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		return err
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(f.Name(), path)
 	}
-	return os.Rename(tmp, path)
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
 }
 
 func (m *Manager) ConfigPath() string { return m.cfgPath }

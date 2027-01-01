@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kdsmith18542/rnd/internal/cite"
 	"github.com/kdsmith18542/rnd/internal/config"
+	"github.com/kdsmith18542/rnd/internal/export"
 	"github.com/kdsmith18542/rnd/internal/github"
 	"github.com/kdsmith18542/rnd/internal/model"
 	"github.com/kdsmith18542/rnd/internal/research"
@@ -857,11 +857,16 @@ func (a *App) handleRestoreDocumentVersion(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"document": doc})
 }
 
-func safeExportDir(projectPath string) string {
-	return filepath.Join(projectPath, "rnd-docs")
-}
-
 func (a *App) handleExportDocument(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Overwrite bool `json:"overwrite"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeBody(r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	doc, err := a.Store.GetDocument(r.PathValue("id"))
 	if err != nil {
 		respondErr(w, err)
@@ -877,17 +882,17 @@ func (a *App) handleExportDocument(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "project folder no longer exists on disk: "+pr.Path)
 		return
 	}
-	dir := safeExportDir(pr.Path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	dest, err := export.ToProject(a.Store, pr, doc, body.Overwrite)
+	var changed *export.ChangedError
+	var badPath *export.PathError
+	switch {
+	case errors.As(err, &changed):
+		writeErr(w, http.StatusConflict, err.Error())
 		return
-	}
-	name := filepath.Base(doc.Filename)
-	if name == "." || name == "/" || name == "" {
-		name = "document.md"
-	}
-	dest := filepath.Join(dir, name)
-	if err := os.WriteFile(dest, []byte(doc.Content), 0o644); err != nil {
+	case errors.As(err, &badPath):
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	case err != nil:
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -900,10 +905,7 @@ func (a *App) handleDownloadDocument(w http.ResponseWriter, r *http.Request) {
 		respondErr(w, err)
 		return
 	}
-	name := filepath.Base(doc.Filename)
-	if name == "." || name == "/" || name == "" {
-		name = "document.md"
-	}
+	name := export.FileName(doc)
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
 	_, _ = w.Write([]byte(doc.Content))

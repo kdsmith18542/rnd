@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -395,4 +396,99 @@ func TestLinkedFolderAccess(t *testing.T) {
 			t.Errorf("files = %s, %v", out, err)
 		}
 	})
+}
+
+func TestFolderNamedLikeASecretStaysReadable(t *testing.T) {
+	isolateGit(t)
+	root := t.TempDir()
+	git(t, root, "init", "-q")
+	put(t, root, "pkg/kubeconfig/loader.go", "zebra loader\n")
+	put(t, root, "deploy/kubeconfig", planted)
+	if out, err := runTool(t, root, "project_files", `{"path":"pkg/kubeconfig"}`); err != nil || !strings.Contains(out, "loader.go") {
+		t.Errorf("list folder = %q, %v", out, err)
+	}
+	for _, p := range []string{"deploy/kubeconfig", "deploy/missing/kubeconfig"} {
+		if _, err := runTool(t, root, "project_read", fmt.Sprintf(`{"path":%q}`, p)); err == nil || !strings.Contains(err.Error(), "is private") {
+			t.Errorf("read %s: %v", p, err)
+		}
+	}
+}
+
+// A linked folder is recognised even when the requested path and the stored
+// location spell it differently.
+func TestLinkedFolderUnderAnotherName(t *testing.T) {
+	isolateGit(t)
+	root := t.TempDir()
+	put(t, root, "notes/plan.md", planted)
+	put(t, root, "public.md", "zebra\n")
+	other := filepath.Join(t.TempDir(), "other-name")
+	if err := os.Symlink(filepath.Join(root, "notes"), other); err != nil {
+		t.Skip(err)
+	}
+	access, err := newProjectAccess(context.Background(), nil, &model.Project{Path: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	access.linked = []*model.Source{{Kind: model.SourceKindFolder, Location: other, Title: "notes"}}
+	for _, p := range []string{"notes/plan.md", "notes/missing.md", "notes"} {
+		if _, _, _, err := access.open(p); err == nil || !strings.Contains(err.Error(), "AI access to the linked folder") {
+			t.Errorf("open %s: %v", p, err)
+		}
+	}
+	if got, err := access.visible([]string{"notes/plan.md", "public.md"}); err != nil || len(got) != 1 || got[0] != "public.md" {
+		t.Errorf("visible = %v, %v", got, err)
+	}
+}
+
+// On a disk that ignores case, asking for a private file in capitals must not
+// get past the rules. Linux disks usually tell the names apart, so this runs
+// mainly on macOS.
+func TestPrivateFilesOnDiskThatIgnoresCase(t *testing.T) {
+	isolateGit(t)
+	env := newTestEnv(t)
+	root := env.projectDir
+	put(t, root, "Notes/plan.md", planted)
+	if _, err := os.Stat(filepath.Join(root, "NOTES")); err != nil {
+		if runtime.GOOS == "darwin" && os.Getenv("CI") != "" {
+			t.Fatal("expected a disk that ignores case on the macOS runner")
+		}
+		t.Skip("this disk tells upper and lower case apart")
+	}
+	git(t, root, "init", "-q")
+	git(t, root, "config", "core.ignorecase", "false") // as in a repository made on Linux
+	put(t, root, ".gitignore", "secret-plan.md\n")
+	put(t, root, "secret-plan.md", planted)
+	put(t, root, "Guide/Public.md", "zebra\n")
+	if _, _, err := source.Link(context.Background(), env.store, env.project, filepath.Join(root, "notes"), source.LinkOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := source.Link(context.Background(), env.store, env.project, filepath.Join(root, "NOTES"), source.LinkOptions{AIAccess: true}); err == nil || !strings.Contains(err.Error(), "already linked") {
+		t.Errorf("linking the same folder twice: %v", err)
+	}
+	tb := NewToolbox(env.store, env.research)
+	run := func(name, args string) (string, error) {
+		res, err := tb.Get(name).Run(&ToolContext{Ctx: context.Background(), Project: env.project}, json.RawMessage(args))
+		if err != nil {
+			return "", err
+		}
+		return res.Output, nil
+	}
+	for _, p := range []string{"Notes/plan.md", "NOTES/PLAN.md", "notes/plan.md", "SECRET-PLAN.md", "Secret-Plan.MD"} {
+		if out, err := run("project_read", `{"path":"`+p+`"}`); err == nil || !strings.Contains(err.Error(), "is private") {
+			t.Errorf("read %s = %q, %v", p, out, err)
+		}
+	}
+	for _, args := range []string{`{}`, `{"path":"NOTES"}`} {
+		if out, err := run("project_files", args); err == nil && strings.Contains(strings.ToLower(out), "plan.md") {
+			t.Errorf("files %s = %s", args, out)
+		}
+	}
+	for _, args := range []string{`{"pattern":"PLANTED"}`, `{"pattern":"PLANTED","path":"NOTES"}`, `{"pattern":"PLANTED","path":"SECRET-PLAN.md"}`} {
+		if out, err := run("project_search", args); err == nil && strings.Contains(out, planted) {
+			t.Errorf("search %s = %s", args, out)
+		}
+	}
+	if out, err := run("project_read", `{"path":"guide/PUBLIC.md"}`); err != nil || !strings.HasPrefix(out, "Guide/Public.md ") {
+		t.Errorf("public file = %q, %v", out, err)
+	}
 }

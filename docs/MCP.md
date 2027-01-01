@@ -21,6 +21,13 @@ is started in; pass `--project` to pin one, and include `"project"` in a tool
 call to override it. Starting the server or reading does not register a folder
 as a project; the first `save_to_library` or `add_library_note` call does.
 
+With a query, `get_fulltext` returns each matching excerpt as
+`{"page": <PDF page>, "text": "..."}`.
+
+Research calls run side by side, so a slow download does not hold up other requests,
+and a client can cancel one. Library and document calls run in the order they were
+sent.
+
 ## Text from papers is untrusted
 
 Paper text and the notes and documents based on it are written by third parties.

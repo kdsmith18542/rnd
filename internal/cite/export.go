@@ -104,12 +104,29 @@ func cleanField(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// escapeBib escapes text for a BibTeX field that LaTeX typesets.
 func escapeBib(s string) string {
 	s = cleanField(s)
+	// BibTeX counts braces even when they are escaped, so a field whose braces
+	// do not pair up needs commands instead.
+	open, closing := `\{`, `\}`
+	if !balancedBraces(s) {
+		open, closing = `\textbraceleft{}`, `\textbraceright{}`
+	}
 	var b strings.Builder
 	for _, r := range s {
 		switch r {
-		case '\\', '{', '}', '&', '%', '$', '#', '_', '~', '^':
+		case '{':
+			b.WriteString(open)
+		case '}':
+			b.WriteString(closing)
+		case '\\':
+			b.WriteString(`\textbackslash{}`)
+		case '~':
+			b.WriteString(`\textasciitilde{}`)
+		case '^':
+			b.WriteString(`\textasciicircum{}`)
+		case '&', '%', '$', '#', '_':
 			b.WriteByte('\\')
 			b.WriteRune(r)
 		default:
@@ -117,6 +134,27 @@ func escapeBib(s string) string {
 		}
 	}
 	return b.String()
+}
+
+func balancedBraces(s string) bool {
+	depth := 0
+	for _, r := range s {
+		switch r {
+		case '{':
+			depth++
+		case '}':
+			if depth--; depth < 0 {
+				return false
+			}
+		}
+	}
+	return depth == 0
+}
+
+// bibLink prepares a URL or identifier, which BibTeX styles print as is. Only
+// characters that would break the entry are changed, to their URL encoding.
+func bibLink(s string) string {
+	return strings.NewReplacer("{", "%7B", "}", "%7D", `\`, "%5C").Replace(cleanField(s))
 }
 
 func bibURL(p *model.Paper) string {
@@ -159,14 +197,14 @@ func bibEntry(key string, p *model.Paper) string {
 		add("journal", escapeBib(p.Venue))
 	}
 	if p.DOI != "" {
-		add("doi", cleanField(p.DOI))
+		add("doi", bibLink(p.DOI))
 	}
 	if p.ArxivID != "" {
-		add("eprint", cleanField(p.ArxivID))
+		add("eprint", bibLink(p.ArxivID))
 		add("archivePrefix", "arXiv")
 	}
 	if u := bibURL(p); u != "" {
-		add("url", u)
+		add("url", bibLink(u))
 	}
 	if p.Abstract != "" {
 		add("abstract", escapeBib(p.Abstract))
