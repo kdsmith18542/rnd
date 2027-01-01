@@ -8,10 +8,33 @@ and model you pick. Its system prompt and tool set are deliberately scoped to
 |---|---|
 | Scholarly research | `research_search`, `research_paper`, `research_citations`, `research_references`, `research_recommend`, `research_fulltext` |
 | Compounding memory | `library_save`, `library_list`, `library_search`, `library_note` (persistent per-project papers, statuses, tags, notes; SQLite FTS5 full-text search) |
-| Read-only project context | `project_files`, `project_read`, `project_search` (confined to the project root; heavy/build dirs skipped), plus GitHub context tools `project_repo`, `project_issues`, `project_pull_requests` |
+| Read-only project context | `project_files`, `project_read`, `project_search` (confined to the project root; heavy/build dirs skipped; [private files](#private-files) refused), plus GitHub context tools `project_repo`, `project_issues`, `project_pull_requests` |
 | Deliverables | `write_document`, `read_document`, `list_documents`, `search_documents` — Markdown documents of kind `research_paper`, `design_doc`, `plan`, `literature_review`, `memo` |
 
 There are **no shell or code-editing tools**.
+
+## Private files
+
+What the analyst reads is sent to your model provider, so some project files are
+withheld from it. This covers the project tools and the `README` and `AGENTS.md`
+that go into the system prompt.
+
+- **Secret files**, always, even if git tracks them: `.env*` and `*.env` (but not
+  `.env.example`, `.sample`, `.template` or `.dist`), private keys and key stores
+  (`*.pem`, `*.key`, `*.p12`, `id_rsa`, ...), `.npmrc`, `.netrc`, `.pypirc`,
+  `credentials.json`, `*.tfstate`, and anything in `.git`, `.ssh`, `.aws`,
+  `.gnupg` or `.kube`. Only names are checked: a password pasted into an ordinary
+  file is not detected.
+- **Files git ignores**, including through nested repositories, `.git/info/exclude`
+  and your global ignore file. Files git tracks stay readable. If git is missing
+  or cannot answer for a repository, no project files are shared.
+
+Outside a git repository only the secret list applies, even if the folder has a
+`.gitignore`. The same is true when you open a folder that a repository above it
+ignores as a whole.
+
+To share a private Markdown file on purpose, import it with
+`rnd doc import <file>`. The analyst can then read that copy.
 
 ## GitHub project context
 

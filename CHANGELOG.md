@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a project. It is registered when something is first saved to it.
 - `library remove` reports an error for a folder that is not a project.
 
+### Security
+
+- The analyst could list, read and search private project files, such as `.env`
+  and files git ignores, and so send them to the model provider. Secret files and
+  git-ignored files are now refused by `project_files`, `project_read` and
+  `project_search`, and left out of the `README`/`AGENTS.md` prompt excerpt. If
+  your analyst relied on an ignored file, share it with `rnd doc import`.
+
 ## [0.3.3] - 2026-12-31
 
 ### Changed

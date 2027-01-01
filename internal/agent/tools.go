@@ -860,10 +860,13 @@ func globToRegexp(pattern string) (*regexp.Regexp, error) {
 	return regexp.Compile(b.String())
 }
 
+// maxProjectFile is the largest project file the analyst reads or searches.
+const maxProjectFile = 2 << 20
+
 func (tb *Toolbox) projectFilesTool() *Tool {
 	return &Tool{
 		Name:        "project_files",
-		Description: "List files in the selected project (read-only), optionally filtered by a glob pattern (supports **, * and ?). Heavy directories such as .git, node_modules, vendor, dist and build are skipped. Use this to discover READMEs, docs and relevant source files before reading them.",
+		Description: "List files in the selected project (read-only), optionally filtered by a glob pattern (supports **, * and ?). Heavy directories such as .git, node_modules, vendor, dist and build are skipped. Private files (secrets such as .env, and files git ignores) are never listed. Use this to discover READMEs, docs and relevant source files before reading them.",
 		Parameters: mustSchema(`{
 			"type":"object",
 			"properties":{
@@ -895,8 +898,11 @@ func (tb *Toolbox) projectFilesTool() *Tool {
 			if err != nil {
 				return nil, fmt.Errorf("invalid glob: %v", err)
 			}
-			root := tc.Project.Path
-			start, _, err := resolveInside(root, a.Path)
+			access, err := newProjectAccess(tc.Ctx, tc.Project.Path)
+			if err != nil {
+				return nil, err
+			}
+			start, _, note, err := access.open(a.Path)
 			if err != nil {
 				return nil, err
 			}
@@ -910,35 +916,14 @@ func (tb *Toolbox) projectFilesTool() *Tool {
 			basenameOnly := !strings.Contains(strings.TrimPrefix(a.Glob, "./"), "/")
 			var files []string
 			truncated := false
-			err = filepath.WalkDir(start, func(path string, d fs.DirEntry, werr error) error {
-				if werr != nil {
-					if d != nil && d.IsDir() {
-						return filepath.SkipDir
-					}
-					return nil
+			err = access.walk(start, func(rel string) bool {
+				return re.MatchString(rel) || basenameOnly && re.MatchString(filepath.Base(rel))
+			}, func(rel string) error {
+				if len(files) >= a.MaxResults {
+					truncated = true
+					return fs.SkipAll
 				}
-				if d.IsDir() {
-					if path != start && (skipDirs[d.Name()] || d.Name() == ".git") {
-						return filepath.SkipDir
-					}
-					return nil
-				}
-				rel, rerr := filepath.Rel(root, path)
-				if rerr != nil {
-					return nil
-				}
-				relSlash := filepath.ToSlash(rel)
-				match := re.MatchString(relSlash)
-				if !match && basenameOnly {
-					match = re.MatchString(filepath.Base(relSlash))
-				}
-				if match {
-					if len(files) >= a.MaxResults {
-						truncated = true
-						return fs.SkipAll
-					}
-					files = append(files, relSlash)
-				}
+				files = append(files, rel)
 				return nil
 			})
 			if err != nil {
@@ -946,6 +931,9 @@ func (tb *Toolbox) projectFilesTool() *Tool {
 			}
 			sort.Strings(files)
 			out := map[string]any{"count": len(files), "files": files, "truncated": truncated}
+			if note != "" {
+				out["private"] = note
+			}
 			if truncated {
 				out["note"] = "More files matched than max_results; narrow the glob or path."
 			}
@@ -957,7 +945,7 @@ func (tb *Toolbox) projectFilesTool() *Tool {
 func (tb *Toolbox) projectReadTool() *Tool {
 	return &Tool{
 		Name:        "project_read",
-		Description: "Read a text file from the selected project (read-only): README, docs, configs, specs or source code — useful for grounding design proposals in what the project actually does. Returns numbered lines; use offset and limit for large files.",
+		Description: "Read a text file from the selected project (read-only): README, docs, configs, specs or source code — useful for grounding design proposals in what the project actually does. Private files (secrets such as .env, and files git ignores) are refused. Returns numbered lines; use offset and limit for large files.",
 		Parameters: mustSchema(`{
 			"type":"object",
 			"properties":{
@@ -980,7 +968,11 @@ func (tb *Toolbox) projectReadTool() *Tool {
 			if strings.TrimSpace(a.Path) == "" {
 				return nil, errors.New("path is required")
 			}
-			full, rel, err := resolveInside(tc.Project.Path, a.Path)
+			access, err := newProjectAccess(tc.Ctx, tc.Project.Path)
+			if err != nil {
+				return nil, err
+			}
+			full, rel, _, err := access.open(a.Path)
 			if err != nil {
 				return nil, err
 			}
@@ -994,8 +986,7 @@ func (tb *Toolbox) projectReadTool() *Tool {
 			if !st.Mode().IsRegular() {
 				return nil, fmt.Errorf("%s is not a regular file", rel)
 			}
-			const maxFile = 2 << 20
-			if st.Size() > maxFile {
+			if st.Size() > maxProjectFile {
 				return nil, fmt.Errorf("%s is %.1f MB (too large; use project_search or read a subset)", rel, float64(st.Size())/(1<<20))
 			}
 			raw, err := os.ReadFile(full)
@@ -1040,7 +1031,7 @@ func (tb *Toolbox) projectReadTool() *Tool {
 func (tb *Toolbox) projectSearchTool() *Tool {
 	return &Tool{
 		Name:        "project_search",
-		Description: "Search text/regex patterns across the selected project (read-only, respects .gitignore when ripgrep is available). Use to locate features, algorithms or terminology in the project that relate to the research question.",
+		Description: "Search text/regex patterns across the selected project (read-only). Private files (secrets such as .env, and files git ignores) are never searched. Use this to locate features, algorithms or terminology in the project that relate to the research question.",
 		Parameters: mustSchema(`{
 			"type":"object",
 			"properties":{
@@ -1075,19 +1066,16 @@ func (tb *Toolbox) projectSearchTool() *Tool {
 			if a.MaxResults > 100 {
 				a.MaxResults = 100
 			}
-			root := tc.Project.Path
-			searchPath := "."
-			if strings.TrimSpace(a.Path) != "" {
-				_, rel, err := resolveInside(root, a.Path)
-				if err != nil {
-					return nil, err
-				}
-				if rel != "" {
-					searchPath = rel
-				}
+			access, err := newProjectAccess(tc.Ctx, tc.Project.Path)
+			if err != nil {
+				return nil, err
+			}
+			_, searchPath, note, err := access.open(a.Path)
+			if err != nil {
+				return nil, err
 			}
 			if bin, err := exec.LookPath("rg"); err == nil {
-				cmdArgs := []string{"--line-number", "--no-heading", "--color=never", "--max-columns=300", "--max-columns-preview", "--max-filesize=2M", "--max-count=10"}
+				cmdArgs := []string{"--no-config", "--with-filename", "--null", "--line-number", "--no-heading", "--color=never", "--max-columns=300", "--max-columns-preview", "--max-filesize=2M", "--max-count=10"}
 				if !a.CaseSensitive {
 					cmdArgs = append(cmdArgs, "-i")
 				}
@@ -1101,7 +1089,7 @@ func (tb *Toolbox) projectSearchTool() *Tool {
 				cctx, cancel := context.WithTimeout(tc.Ctx, 20*time.Second)
 				defer cancel()
 				cmd := exec.CommandContext(cctx, bin, cmdArgs...)
-				cmd.Dir = root
+				cmd.Dir = access.root
 				var stdout, stderr bytes.Buffer
 				cmd.Stdout = &limitedWriter{w: &stdout, n: 1 << 20}
 				cmd.Stderr = &limitedWriter{w: &stderr, n: 8192}
@@ -1111,17 +1099,18 @@ func (tb *Toolbox) projectSearchTool() *Tool {
 					if !errors.As(runErr, &ee) {
 						return nil, fmt.Errorf("search failed: %v", runErr)
 					}
-					if ee.ExitCode() == 1 {
-						return &ToolResult{Output: jsonOut(map[string]any{"count": 0, "matches": []string{}, "note": "No matches found."})}, nil
-					}
 					if ee.ExitCode() == 2 {
 						msg := strings.TrimSpace(stderr.String())
 						return nil, fmt.Errorf("search error: %s", truncRunes(msg, 300))
 					}
 				}
-				return tb.formatSearchMatches(stdout.String(), a.MaxResults), nil
+				lines, err := access.visibleMatches(stdout.String())
+				if err != nil {
+					return nil, err
+				}
+				return tb.formatSearchMatches(lines, a.MaxResults, note), nil
 			}
-			return tb.fallbackSearch(tc, root, searchPath, a.Pattern, a.Glob, a.CaseSensitive, a.Literal, a.MaxResults)
+			return tb.fallbackSearch(access, searchPath, note, a.Pattern, a.Glob, a.CaseSensitive, a.Literal, a.MaxResults)
 		},
 	}
 }
@@ -1149,15 +1138,51 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-func (tb *Toolbox) formatSearchMatches(raw string, max int) *ToolResult {
-	lines := strings.Split(strings.TrimRight(raw, "\n"), "\n")
+// visibleMatches drops matches in private files from ripgrep --null output
+// ("path NUL line:text"). ripgrep's own ignore rules are not enough: a glob or
+// an explicit path overrides them.
+func (a *projectAccess) visibleMatches(raw string) ([]string, error) {
+	type match struct{ rel, text string }
+	var matches []match
+	var rels []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(raw, "\n") {
+		name, text, ok := strings.Cut(line, "\x00")
+		if !ok {
+			continue // cut off by the output limit, or a binary-file notice
+		}
+		rel := filepath.ToSlash(filepath.Clean(name))
+		matches = append(matches, match{rel, text})
+		if !seen[rel] {
+			seen[rel] = true
+			rels = append(rels, rel)
+		}
+	}
+	files, err := a.visible(rels)
+	if err != nil {
+		return nil, err
+	}
+	allowed := map[string]bool{}
+	for _, rel := range files {
+		allowed[rel] = true
+	}
+	var out []string
+	for _, m := range matches {
+		if allowed[m.rel] {
+			out = append(out, m.rel+":"+m.text)
+		}
+	}
+	return out, nil
+}
+
+// formatSearchMatches must not hint that private files matched, which would let
+// repeated searches guess their contents: with nothing visible the result is
+// the same as for no match at all.
+func (tb *Toolbox) formatSearchMatches(lines []string, max int, private string) *ToolResult {
 	total := 0
 	var kept []string
 	chars := 0
 	for _, l := range lines {
-		if strings.TrimSpace(l) == "" {
-			continue
-		}
 		total++
 		if len(kept) >= max {
 			continue
@@ -1169,6 +1194,12 @@ func (tb *Toolbox) formatSearchMatches(raw string, max int) *ToolResult {
 		chars += len(l) + 1
 	}
 	out := map[string]any{"count": len(kept), "total_matches": total, "lines": kept}
+	if total == 0 {
+		out = map[string]any{"count": 0, "matches": []string{}, "note": "No matches found."}
+	}
+	if private != "" {
+		out["private"] = private
+	}
 	if total > len(kept) {
 		out["truncated"] = true
 		out["note"] = "Increase max_results or narrow the pattern/path/glob."
@@ -1176,7 +1207,7 @@ func (tb *Toolbox) formatSearchMatches(raw string, max int) *ToolResult {
 	return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"count": len(kept)}}
 }
 
-func (tb *Toolbox) fallbackSearch(tc *ToolContext, root, searchPath, pattern, glob string, caseSensitive, literal bool, max int) (*ToolResult, error) {
+func (tb *Toolbox) fallbackSearch(access *projectAccess, searchPath, private, pattern, glob string, caseSensitive, literal bool, max int) (*ToolResult, error) {
 	pat := pattern
 	if literal {
 		pat = regexp.QuoteMeta(pat)
@@ -1195,33 +1226,17 @@ func (tb *Toolbox) fallbackSearch(tc *ToolContext, root, searchPath, pattern, gl
 			return nil, fmt.Errorf("invalid glob: %v", err)
 		}
 	}
-	base := filepath.Join(root, filepath.FromSlash(searchPath))
 	var lines []string
-	total := 0
-	walkErr := filepath.WalkDir(base, func(path string, d fs.DirEntry, werr error) error {
-		if err := tc.Ctx.Err(); err != nil {
+	err = access.walk(filepath.Join(access.root, filepath.FromSlash(searchPath)), func(rel string) bool {
+		return gre == nil || gre.MatchString(rel) || gre.MatchString(filepath.Base(rel))
+	}, func(rel string) error {
+		if err := access.ctx.Err(); err != nil {
 			return err
 		}
-		if werr != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if path != base && skipDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return nil
-		}
-		relSlash := filepath.ToSlash(rel)
-		if gre != nil && !gre.MatchString(relSlash) && !gre.MatchString(filepath.Base(relSlash)) {
-			return nil
-		}
+		path := filepath.Join(access.root, filepath.FromSlash(rel))
 		// Skip symlinks (they can point outside the project) and special files.
-		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > 2<<20 {
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxProjectFile {
 			return nil
 		}
 		raw, err := os.ReadFile(path)
@@ -1230,22 +1245,15 @@ func (tb *Toolbox) fallbackSearch(tc *ToolContext, root, searchPath, pattern, gl
 		}
 		for i, line := range strings.Split(string(raw), "\n") {
 			if re.MatchString(line) {
-				total++
-				if len(lines) < max {
-					lines = append(lines, fmt.Sprintf("%s:%d:%s", relSlash, i+1, truncRunes(strings.TrimRight(line, "\r"), 300)))
-				}
+				lines = append(lines, fmt.Sprintf("%s:%d:%s", rel, i+1, truncRunes(strings.TrimRight(line, "\r"), 300)))
 			}
 		}
 		return nil
 	})
-	if walkErr != nil {
-		return nil, walkErr
+	if err != nil {
+		return nil, err
 	}
-	out := map[string]any{"count": len(lines), "total_matches": total, "lines": lines}
-	if total > len(lines) {
-		out["truncated"] = true
-	}
-	return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"count": len(lines)}}, nil
+	return tb.formatSearchMatches(lines, max, private), nil
 }
 
 // ---- GitHub project context tools (read-only) ----

@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -583,21 +581,16 @@ func (r *Runner) buildSystemPromptFor(sess *model.Session, project *model.Projec
 	fmt.Fprintf(&b, "- Date: %s\n- OS: %s/%s\n- Project: %s (%s)\n- Model: %s\n", time.Now().Format("2006-01-02"), runtime.GOOS, runtime.GOARCH, project.Name, project.Path, sess.Model)
 
 	// Project context: AGENTS.md, then README.
-	if raw, err := os.ReadFile(filepath.Join(project.Path, "AGENTS.md")); err == nil {
-		if txt := strings.TrimSpace(string(raw)); txt != "" {
-			if len(txt) > 4000 {
-				txt = truncRunes(txt, 4000) + "\n…[truncated]"
-			}
-			fmt.Fprintf(&b, "\n## Project instructions (AGENTS.md)\n%s\n", txt)
+	if txt := readPromptFile(context.Background(), project.Path, "AGENTS.md"); txt != "" {
+		if len(txt) > 4000 {
+			txt = truncRunes(txt, 4000) + "\n…[truncated]"
 		}
+		fmt.Fprintf(&b, "\n## Project instructions (AGENTS.md)\n%s\n", txt)
 	}
 	readme := ""
 	for _, name := range []string{"README.md", "readme.md", "README.rst", "README"} {
-		if raw, err := os.ReadFile(filepath.Join(project.Path, name)); err == nil {
-			readme = strings.TrimSpace(string(raw))
-			if readme != "" {
-				break
-			}
+		if readme = readPromptFile(context.Background(), project.Path, name); readme != "" {
+			break
 		}
 	}
 	if readme != "" {
@@ -784,7 +777,7 @@ const systemPromptCore = `You are rnd's R&D analyst: a research and engineering-
 2. Before searching externally, check what the project already knows: library_search finds saved papers and notes by topic, and search_documents finds prior deliverables by content. Then search the literature with research_search using several differently phrased queries. Follow citation trails with research_citations, research_references and research_recommend. Read open-access full text with research_fulltext (pass a query to pull specific excerpts) for every key paper — abstracts alone are not enough.
 3. Compound knowledge: save important papers with library_save and a concise note on why they matter. Use library_note for concrete findings, methods, benchmark numbers, limitations or gaps. The project library and its notes persist across sessions; full-text matches for your current request and recent additions are shown in your context, and library_search retrieves older or related items without listing the whole library.
 4. Ground non-trivial claims in papers. Cite inline with author/title and identifier, e.g. "Title" (Author et al., Year, arXiv:XXXX), and end research papers and reviews with a References section (title, authors, venue/year, paper ID, URL). When a claim comes from a research_fulltext excerpt, include its PDF page number as (Author et al., Year, p. N). Never invent papers, results, numbers or citations. If evidence is thin, conflicting or missing, say so explicitly — a well-supported "no one has done X yet" is a valuable result.
-5. Use the read-only project tools (project_files, project_read, project_search) to ground proposals in what the project actually is: README, docs, architecture, existing algorithms. Use project_repo, project_issues and project_pull_requests to inspect the project's GitHub repository metadata, issues and pull requests; cite relevant issue/PR numbers and links as evidence of known problems, constraints and prior work. Do not propose reinventing what the project already has.
+5. Use the read-only project tools (project_files, project_read, project_search) to ground proposals in what the project actually is: README, docs, architecture, existing algorithms. Use project_repo, project_issues and project_pull_requests to inspect the project's GitHub repository metadata, issues and pull requests; cite relevant issue/PR numbers and links as evidence of known problems, constraints and prior work. Do not propose reinventing what the project already has. Private files (secrets, and files git ignores) are withheld from you: if one is refused and matters, tell the user rather than looking for another way to it.
 6. Synthesize: compare approaches, identify gaps (including things not yet done), and propose novel, feasible solutions. Produce deliverables with write_document using the right kind (research_paper, literature_review, design_doc, plan, memo). A strong document includes: Executive summary; Problem & context; State of the art (with citations); Key findings; Proposed design/approach or plan (trade-offs, risks, evaluation methodology); Open questions; References. Pass document_id to revise an existing document; use search_documents (full-text search with snippets), list_documents and read_document first when building on prior deliverables.
 7. In chat, stay concise and high-signal: summarize conclusions, list documents created or updated, name the strongest papers and open questions, and avoid dumping raw tool output. Ask focused questions when a decision is genuinely the user's; otherwise state assumptions explicitly.
 
