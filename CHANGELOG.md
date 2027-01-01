@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
+### Upgrading
+
+Run `rnd backup`, replace the binary and restart coding agents that use `rnd mcp`.
+Projects, libraries, documents and settings are kept. Then check what applies to you:
+
+- **Web UI:** open it with `rnd gui` or from the link printed in the terminal. A bookmark
+  to `http://127.0.0.1:8765` needs such a link once after each start of rnd.
+- **Scripts that use the HTTP API:** get the token by sending the code from a printed link
+  to `POST /api/auth/redeem`. The token is no longer part of the page.
+- **Scripts that export documents:** a file in `rnd-docs` that was edited since its last
+  export is kept. Replace it with `rnd doc export --force`, or with `overwrite` in the HTTP
+  API, which otherwise answers `409`.
+- **`rnd-docs` as a symbolic link:** choose the destination with `rnd doc export -o`
+  instead. Exports through the link are refused.
+- **MCP clients that read `get_fulltext`:** excerpts are now objects with `page` and
+  `text` instead of plain strings.
+- **PDFs on a private network:** these are no longer downloaded. Add their folder with
+  `rnd source add`.
+- **Saved papers with generic titles**, such as "Introduction": check their details.
+  Earlier versions could combine different papers that share a title, and those records
+  are not split.
+
+### Security
+
+- The web UI opens from a one-time link. `rnd gui` opens your browser with one and prints
+  another in the terminal. The browser stays signed in until rnd stops.
+- A saved provider key is only sent to the address it was saved for. To change a
+  provider's base URL in Settings, enter its key again. Switching between MiMo
+  clusters does not need this, and a key set through an environment variable takes
+  its base URL from the matching variable.
+- `rnd gui` and `rnd serve` print the address they really listen on, and warn when
+  `--host` lets other devices reach the server.
+- The analyst and MCP clients are told to treat text from papers and saved notes as
+  untrusted evidence, never as instructions. MCP results that carry such text have a
+  new `content_notice` field.
+- More credential files are withheld from the analyst and left out of linked folders,
+  even if git tracks them: `*.tfvars`, `secrets.yaml`, service account keys,
+  `application_default_credentials.json`, `.vault-token`, `.yarnrc.yml`, `kubeconfig`,
+  Cargo credentials and the GitHub CLI's `hosts.yml`. See
+  [private files](docs/ANALYST.md#private-files).
+- On disks that ignore upper and lower case, which is usual on a Mac, private files and
+  linked folders are recognised however their name is written.
+- PDF downloads connect only to public internet addresses, and this is checked again
+  after every redirect. Proxies set through `HTTPS_PROXY` keep working. Download
+  errors no longer include text from the server's reply.
+- Exporting a document to `rnd-docs` no longer follows symbolic links.
+
 ### Added
 
 - Citation check: rnd compares the papers a document cites with the project's library. It
@@ -16,68 +65,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as the MCP tool `check_citations`. It works offline and does not show whether a paper
   supports a claim. See [citation check](docs/ANALYST.md#citation-check).
 
-### Security
-
-- The web UI opens from a one-time link that rnd prints in its terminal, and
-  `rnd gui` still opens your browser for you. The browser stays signed in until
-  rnd stops. A bookmark to `http://127.0.0.1:8765` needs the link once after each
-  start.
-- A saved provider key is only sent to the address it was saved for. To change a
-  provider's base URL in Settings, enter its key again. Switching between MiMo
-  clusters does not need this, and a key set through an environment variable takes
-  its base URL from the matching variable.
-- The analyst and MCP clients are told to treat text from papers and saved notes as
-  untrusted evidence, never as instructions. MCP results that carry such text have a
-  new `content_notice` field.
-- `rnd gui` and `rnd serve` print the address they really listen on, and warn when
-  `--host` lets other devices reach the server.
-- Exporting a document no longer follows symbolic links. If `rnd-docs`, or the file in
-  it, is a link, the export is refused; choose the destination with
-  `rnd doc export -o` instead.
-- PDF downloads connect only to public internet addresses, and this is checked again
-  after every redirect. Proxies set through `HTTPS_PROXY` keep working. Download
-  errors no longer include text from the server's reply.
-- More credential files are withheld from the analyst and left out of linked folders,
-  even if git tracks them: `*.tfvars`, `secrets.yaml`, service account keys,
-  `application_default_credentials.json`, `.vault-token`, `.yarnrc.yml`, `kubeconfig`,
-  Cargo credentials and the GitHub CLI's `hosts.yml`. See
-  [private files](docs/ANALYST.md#private-files).
-- On disks that ignore upper and lower case, which is usual on a Mac, private files and
-  linked folders are recognised however their name is written.
-
 ### Changed
 
 - The analyst, MCP tools, `rnd library note` and the HTTP API refuse a paper ID they
   do not recognise. Earlier versions searched for it and used the first result,
   which could save a different paper. `rnd paper`, `citations`, `references`,
   `recommend`, `pdf` and `library add` still accept a title.
-- HTTP API clients get their token by sending the code from a printed link to
-  `POST /api/auth/redeem`. The token is no longer part of the page.
 - Exporting a document keeps a file in `rnd-docs` that you edited since its last
-  export. The web UI asks before replacing it, `rnd doc export` needs `--force`, and
-  the HTTP API answers `409` unless `overwrite` is set. `-o` still replaces the file
-  you name.
-- The MCP tool `get_fulltext` returns excerpts as objects with `page` and `text` instead
-  of plain strings, and adds `pages`.
+  export. The web UI asks before replacing it. `rnd doc export -o` still replaces the
+  file you name.
+- `rnd mcp` runs research calls side by side and honours cancellations, so one slow
+  paper no longer blocks a coding agent's other requests. Responses can arrive in a
+  different order than the requests; clients match them by ID.
+- The MCP tool `get_fulltext` returns the page number of each excerpt and the number of
+  pages in the PDF.
 
 ### Fixed
 
-- Searches no longer combine different papers that share a title, such as
-  "Introduction". Records are matched by title only when their DOIs and arXiv IDs do
-  not conflict and the first author, or the year if authors are missing, agrees.
-  Papers that were combined before stay that way, so check saved papers with
-  generic titles.
 - In long sessions the analyst always receives your latest message word for word,
   and keeps the results of the tool calls it is working on. Results too large for
   the model's context are shortened with a note instead of being left out.
+- Searches no longer combine different papers that share a title. Records are matched by
+  title only when their DOIs and arXiv IDs do not conflict and the first author, or the
+  year if authors are missing, agrees.
 - A session no longer hangs when a model provider stops sending: the request ends with
   an error after 5 minutes without data. Extracting text from one PDF is limited to
   two minutes everywhere.
 - Saving settings in the web UI no longer undoes changes made meanwhile with
   `rnd config set`, such as a new key.
-- `rnd mcp` runs research calls side by side and honours cancellations, so one slow
-  paper no longer blocks a coding agent's other requests. Responses can arrive in a
-  different order than the requests; clients match them by ID.
 - A reply that the model could not finish because of its output limit ends with a note
   saying so.
 - `project_search` counts all matching lines instead of at most 10 per file, says when it
