@@ -113,6 +113,9 @@ func TestServeProtocol(t *testing.T) {
 	if init["protocolVersion"] != "2025-06-18" {
 		t.Errorf("protocolVersion = %v", init["protocolVersion"])
 	}
+	if s, _ := init["instructions"].(string); !strings.Contains(s, "untrusted") {
+		t.Errorf("instructions do not say that paper text is untrusted: %q", s)
+	}
 	si, _ := init["serverInfo"].(map[string]any)
 	if si["name"] != "rnd" {
 		t.Errorf("serverInfo = %v", init["serverInfo"])
@@ -164,6 +167,13 @@ func TestServeProtocol(t *testing.T) {
 	listText := toolText(resps[5].Result)
 	if !strings.Contains(listText, "saved from MCP") || !strings.Contains(listText, "second note") || !strings.Contains(listText, `"status":"reading"`) {
 		t.Fatalf("list_library = %s", listText)
+	}
+
+	// Results that carry outside text say so; confirmations do not need to.
+	for i, want := range map[int]bool{2: true, 3: false, 4: false, 5: true} {
+		if got := strings.Contains(toolText(resps[i].Result), `"content_notice"`); got != want {
+			t.Errorf("response %d: content notice = %v, want %v", i, got, want)
+		}
 	}
 
 	// unknown tool -> isError result

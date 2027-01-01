@@ -57,6 +57,13 @@ GitHub works without extra configuration.
 - Responses are cached in memory briefly (repository metadata 5 min; issues/PRs
   2 min) to keep tool loops fast and avoid rate limits.
 
+## Text from papers
+
+Titles, abstracts, PDF text and saved notes come from third parties. The analyst is
+instructed to use them as evidence and never to follow instructions embedded in
+them, as it does for GitHub issues. This lowers the risk but is not a guarantee, so
+review notes and documents before you act on them.
+
 ## Documents and versions
 
 Documents live in `rnd`'s SQLite database (not in the project folder) until you

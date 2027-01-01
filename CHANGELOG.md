@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider's base URL in Settings, enter its key again. Switching between MiMo
   clusters does not need this, and a key set through an environment variable takes
   its base URL from the matching variable.
+- The analyst and MCP clients are told to treat text from papers and saved notes as
+  untrusted evidence, never as instructions. MCP results that carry such text have a
+  new `content_notice` field.
 - `rnd gui` and `rnd serve` print the address they really listen on, and warn when
   `--host` lets other devices reach the server.
 
