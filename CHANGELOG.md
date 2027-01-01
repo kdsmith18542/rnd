@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Search results no longer run off the right edge in windows up to 1040 px wide.
+
 ## [0.3.4] - 2026-12-31
 
 ### Security
