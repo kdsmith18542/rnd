@@ -808,12 +808,15 @@ func TestFallbackSearchStaysInsideProject(t *testing.T) {
 		t.Skip(err)
 	}
 	tb := NewToolbox(env.store, env.research)
-	tc := &ToolContext{Ctx: context.Background(), Project: env.project}
-	res, err := tb.fallbackSearch(tc, env.projectDir, ".", "TOPSECRET", "", false, false, 10)
+	access, err := newProjectAccess(context.Background(), env.projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tb.fallbackSearch(access, ".", "", "TOPSECRET", "", false, false, 10)
 	if err != nil || strings.Contains(res.Output, "link.txt") {
 		t.Fatalf("symlink followed: %+v, %v", res, err)
 	}
-	if res, err = tb.fallbackSearch(tc, env.projectDir, ".", "retrieval", "", false, false, 10); err != nil || !strings.Contains(res.Output, "docs/notes.md:2:") {
+	if res, err = tb.fallbackSearch(access, ".", "", "retrieval", "", false, false, 10); err != nil || !strings.Contains(res.Output, "docs/notes.md:2:") {
 		t.Fatalf("regular match missing: %+v, %v", res, err)
 	}
 }

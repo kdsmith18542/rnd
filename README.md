@@ -105,6 +105,8 @@ models exercise the research tools, library and document pipeline offline.
   raw keys.
 - Runtime data stays under `~/.local/share/rnd/`; nothing is sent anywhere except
   the configured research sources and model providers. No telemetry.
+- The analyst cannot read secret files such as `.env`, or files git ignores (see
+  [private files](docs/ANALYST.md#private-files)).
 - The token is not a barrier against other programs on the same machine: they
   can load the UI page and read it.
 
