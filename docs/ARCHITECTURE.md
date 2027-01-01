@@ -34,7 +34,7 @@
 | | Linux | macOS |
 |---|---|---|
 | Config (mode `0600`) | `~/.config/rnd/config.json` | `~/Library/Application Support/rnd/config.json` |
-| Data | `~/.local/share/rnd/` | `~/.local/share/rnd/` |
+| Data | `~/.local/share/rnd/` | `~/Library/Application Support/rnd/` |
 
 The data directory holds `rnd.db` (SQLite, WAL mode), `pdfs/` and `fulltext/`.
 `XDG_DATA_HOME` is respected on both systems, and `XDG_CONFIG_HOME` on Linux.

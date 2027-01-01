@@ -41,13 +41,18 @@ linked folder until you allow it.
 ### Install a prebuilt release
 
 Download the latest Linux or macOS binary (`amd64` or `arm64`) from
-[GitHub Releases](https://github.com/kdsmith18542/rnd/releases), then run it:
+[GitHub Releases](https://github.com/kdsmith18542/rnd/releases), together with
+`checksums.txt`. Check the download, then run it:
 
 ```bash
+sha256sum --ignore-missing -c checksums.txt   # on macOS: shasum -a 256 --ignore-missing -c checksums.txt
 tar -xzf rnd_0.3.4_linux_amd64.tar.gz   # choose your OS/arch
 cd rnd_0.3.4_linux_amd64
 ./rnd gui
 ```
+
+With the GitHub CLI you can also verify that the file was built by this repository:
+`gh attestation verify rnd_0.3.4_linux_amd64.tar.gz --repo kdsmith18542/rnd`.
 
 `rnd gui` opens the workbench in your browser. It also prints a link that signs in
 one other browser; a new link is printed after each use.
@@ -115,8 +120,12 @@ models exercise the research tools, library and document pipeline offline.
   written to it). The HTTP API returns only `*_set` flags and masked hints, never
   raw keys. A saved key is only sent to the address it was saved for: changing a
   provider's base URL in Settings asks for the key again.
-- Runtime data stays under `~/.local/share/rnd/`; nothing is sent anywhere except
-  the configured research sources and model providers. No telemetry.
+- Runtime data stays on your computer, under `~/.local/share/rnd/` on Linux and
+  `~/Library/Application Support/rnd/` on macOS (see
+  [data locations](docs/ARCHITECTURE.md#data-locations)). rnd connects only to the
+  research sources, the model providers you configure, the sites that host the PDFs
+  you or an agent open, Unpaywall if you set an email address, and GitHub when the
+  analyst looks up the project's repository. No telemetry.
 - The analyst cannot read secret files such as `.env`, or files git ignores (see
   [private files](docs/ANALYST.md#private-files)).
 - The token does not protect against programs running under your own user account:

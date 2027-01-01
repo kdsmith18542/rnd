@@ -61,13 +61,12 @@ Tests run without network access, using fake servers where needed. They cover:
 
 ## Research data and repository hygiene
 
-`rnd` keeps runtime state outside the repository (`~/.config/rnd` for
-configuration, `~/.local/share/rnd` for SQLite and cached full text) and only
+`rnd` keeps runtime state outside the repository (on Linux, `~/.config/rnd` for
+configuration and `~/.local/share/rnd` for SQLite and cached full text) and only
 writes into a project when you explicitly export a document
-(`<project>/rnd-docs/`). This repository ignores `rnd-docs/`, the local-only
-`private/` directory, SQLite databases, and `.env*` files. Keep API keys in
-environment variables or `~/.config/rnd/config.json` (mode `0600`); never commit
-them or generated research data.
+(`<project>/rnd-docs/`). This repository ignores `rnd-docs/`, SQLite databases, and
+`.env*` files. Keep API keys in environment variables or in rnd's config file
+(mode `0600`); never commit them or generated research data.
 
 ## Third-party notices
 

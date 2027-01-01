@@ -38,8 +38,9 @@ S2 is the fallback.
 
 `research_fulltext` / `rnd pdf --text` downloads the open-access PDF (the listed
 link first, then arXiv, OpenAlex and, when an email is set, Unpaywall if that
-link does not yield a PDF), stores it under `~/.local/share/rnd/`, extracts text
-with `pdftotext` (up to two minutes per PDF) and can return the passages that best match a query.
+link does not yield a PDF), stores it in the
+[data directory](ARCHITECTURE.md#data-locations), extracts text with `pdftotext` (up
+to two minutes per PDF) and can return the passages that best match a query.
 
 PDF links are followed only to public internet addresses, redirects included. A PDF on
 your own computer or network can be added with `rnd source add` instead.

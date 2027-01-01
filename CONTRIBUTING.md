@@ -82,9 +82,9 @@ Commit messages: short imperative subject (`fix(search): ...`,
   permissively licensed.
 - **TypeScript/React:** strict TypeScript, functional components + hooks, keep
   styles in `web/src/styles.css`; `npm run lint` and `npm test` must pass.
-- **Data & secrets:** never commit API keys, `.env*`, `rnd.db*`, exported
-  research (`rnd-docs/`), or your local `private/` directory. Tests must use
-  `t.TempDir()` / temporary env dirs, never the real user config or data dirs.
+- **Data & secrets:** never commit API keys, `.env*`, `rnd.db*`, or exported
+  research (`rnd-docs/`). Tests must use `t.TempDir()` / temporary env dirs, never
+  the real user config or data dirs.
 - **Dependencies:** update `THIRD_PARTY_NOTICES.md` by running
   `node scripts/gen-third-party-notices.mjs` after changing Go or npm
   dependencies.
