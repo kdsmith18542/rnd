@@ -62,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A session no longer hangs when a model provider stops sending: the request ends with
   an error after 5 minutes without data. Extracting text from one PDF is limited to
   two minutes everywhere.
+- Saving settings in the web UI no longer undoes changes made meanwhile with
+  `rnd config set`, such as a new key.
 - `rnd mcp` runs research calls side by side and honours cancellations, so one slow
   paper no longer blocks a coding agent's other requests. Responses can arrive in a
   different order than the requests; clients match them by ID.
