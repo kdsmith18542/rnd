@@ -83,7 +83,12 @@ claim comes from a `research_fulltext` excerpt.
 ## Sessions and streaming
 
 Conversations are compacted automatically as they approach the model's context
-window. Streaming text, reasoning, tool activity, usage and document updates
+window: older messages are folded into a summary. Your latest message is always
+sent word for word, and tool results stay with the calls that produced them. If
+recent results are still too large, the longest ones are shortened in the request
+and the model is told so; the session keeps them in full.
+
+Streaming text, reasoning, tool activity, usage and document updates
 arrive in the GUI over SSE.
 
 Chat completions use streaming SSE. If a provider rejects `stream_options`, the

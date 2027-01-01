@@ -794,6 +794,158 @@ func TestCompactionTriggersAndSummarizes(t *testing.T) {
 	}
 }
 
+// seedToolRound stores one assistant message with n calls and their results.
+func (e *testEnv) seedToolRound(sessionID, prefix string, n int, result string) {
+	e.t.Helper()
+	asst := &model.Message{SessionID: sessionID, Role: "assistant"}
+	for i := range n {
+		asst.ToolCalls = append(asst.ToolCalls, model.ToolCall{ID: fmt.Sprintf("%s-%d", prefix, i), Name: "research_fulltext", Arguments: "{}"})
+	}
+	if err := e.store.AddMessage(asst); err != nil {
+		e.t.Fatal(err)
+	}
+	for _, tc := range asst.ToolCalls {
+		if err := e.store.AddMessage(&model.Message{SessionID: sessionID, Role: "tool", ToolCallID: tc.ID, Name: tc.Name, Content: "START " + tc.ID + " " + result + " END " + tc.ID}); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
+func (e *testEnv) prepare(sess *model.Session, modelCtx int) []model.Message {
+	e.t.Helper()
+	msgs, err := e.runner.prepareContext(context.Background(), sess, e.project, e.prov, "chat", modelCtx)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return msgs
+}
+
+func countRole(msgs []model.Message, role string) int {
+	n := 0
+	for _, m := range msgs {
+		if m.Role == role {
+			n++
+		}
+	}
+	return n
+}
+
+func TestCompactionKeepsLatestUserMessage(t *testing.T) {
+	env := newTestEnv(t, &llm.ChatResult{Content: "## Summary one"}, &llm.ChatResult{Content: "## Summary two"})
+	sess := env.newSession("fake/chat")
+	const question = "Compare the three caching designs and keep the 40 ms limit."
+	if err := env.store.AddMessage(&model.Message{SessionID: sess.ID, Role: "user", Content: question}); err != nil {
+		t.Fatal(err)
+	}
+	for round := range 2 {
+		for i := range 30 {
+			env.seedToolRound(sess.ID, fmt.Sprintf("r%d-%d", round, i), 1, strings.Repeat("finding ", 1500))
+		}
+		msgs := env.prepare(sess, 128000)
+		if env.prov.calls != round+1 {
+			t.Fatalf("round %d: %d compaction calls, want %d", round, env.prov.calls, round+1)
+		}
+		var users []string
+		for _, m := range msgs {
+			if m.Role == "user" {
+				users = append(users, m.Content)
+			}
+		}
+		if len(users) != 1 || users[0] != question {
+			t.Fatalf("round %d: user messages = %q, want the original question once", round, users)
+		}
+		if calls, results := countRole(msgs, "assistant"), countRole(msgs, "tool"); calls == 0 || calls != results {
+			t.Fatalf("round %d: %d calls with %d results", round, calls, results)
+		}
+	}
+}
+
+func TestLargeToolResultsAreShortenedNotDropped(t *testing.T) {
+	env := newTestEnv(t, &llm.ChatResult{Content: "## Summary"})
+	sess := env.newSession("fake/chat")
+	if err := env.store.AddMessage(&model.Message{SessionID: sess.ID, Role: "user", Content: "Read all three papers."}); err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("résultat ", 13000)
+	env.seedToolRound(sess.ID, "big", 3, big)
+
+	check := func(label string, msgs []model.Message) {
+		t.Helper()
+		if got := estimateRequestTokens(msgs); got > 128000*70/100 {
+			t.Fatalf("%s: request is about %d tokens, over the limit", label, got)
+		}
+		if countRole(msgs, "user") != 1 || countRole(msgs, "assistant") != 1 || countRole(msgs, "tool") != 3 {
+			t.Fatalf("%s: user/assistant/tool = %d/%d/%d", label, countRole(msgs, "user"), countRole(msgs, "assistant"), countRole(msgs, "tool"))
+		}
+		for _, m := range msgs {
+			if m.Role == "tool" && (!strings.HasPrefix(m.Content, "START "+m.ToolCallID) || !strings.HasSuffix(m.Content, "END "+m.ToolCallID) || !strings.Contains(m.Content, "shortened to fit") || len(m.Content) < 50000) {
+				t.Fatalf("%s: result %s has %d bytes and lost its start, end or note", label, m.ToolCallID, len(m.Content))
+			}
+		}
+	}
+	check("first round", env.prepare(sess, 128000))
+	if env.prov.calls != 0 {
+		t.Fatalf("%d compaction calls with nothing older to fold", env.prov.calls)
+	}
+	// The same round with nothing but the summary before it.
+	all, err := env.store.ListMessages(sess.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.Summary, sess.SummaryUpto = "## Earlier", all[0].ID
+	check("after compaction", env.prepare(sess, 128000))
+
+	stored, err := env.store.ListMessages(sess.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := stored[len(stored)-1].Content; !strings.Contains(last, big) {
+		t.Fatal("the stored tool result was changed")
+	}
+}
+
+func TestShortenToolResultsKeepsSmallResultsWhole(t *testing.T) {
+	msgs := []model.Message{
+		{Role: "user", Content: "question"},
+		{Role: "tool", Content: strings.Repeat("a", 40000)},
+		{Role: "tool", Content: strings.Repeat("b", 3000)},
+		{Role: "tool", Content: strings.Repeat("c", 90000)},
+	}
+	shortenToolResults(msgs, 12000)
+	if len(msgs[2].Content) != 3000 {
+		t.Fatalf("small result was cut to %d bytes", len(msgs[2].Content))
+	}
+	if a, c := len(msgs[1].Content), len(msgs[3].Content); a > 40000 || c > a+10 || a < 20000 {
+		t.Fatalf("large results = %d and %d bytes", a, c)
+	}
+	if got := estimateRequestTokens(msgs); got > 12010 {
+		t.Fatalf("request is still about %d tokens", got)
+	}
+}
+
+func TestCompactionBoundaryKeepsCallsWithResults(t *testing.T) {
+	msg := func(role string, size int) *model.Message {
+		m := &model.Message{Role: role, Content: strings.Repeat("x", size)}
+		if role == "call" {
+			m.Role, m.ToolCalls = "assistant", []model.ToolCall{{ID: "c"}}
+		}
+		return m
+	}
+	for name, tc := range map[string]struct {
+		msgs []*model.Message
+		want int
+	}{
+		"single exchange":          {[]*model.Message{msg("call", 0), msg("tool", 9000), msg("tool", 100), msg("tool", 100)}, 0},
+		"cut inside last exchange": {[]*model.Message{msg("user", 10), msg("call", 0), msg("tool", 9000), msg("tool", 100), msg("tool", 100)}, 1},
+		"cut inside oldest":        {[]*model.Message{msg("call", 0), msg("tool", 9000), msg("tool", 100), msg("call", 0), msg("tool", 100)}, 3},
+		"plain chat":               {[]*model.Message{msg("user", 9000), msg("assistant", 9000), msg("user", 100), msg("assistant", 100)}, 2},
+	} {
+		if got := compactionBoundary(tc.msgs, 1000); got != tc.want {
+			t.Errorf("%s: boundary = %d, want %d", name, got, tc.want)
+		}
+	}
+}
+
 func TestLimitedWriterReportsFullWrites(t *testing.T) {
 	var buf bytes.Buffer
 	n, err := io.Copy(&limitedWriter{w: &buf, n: 10}, strings.NewReader(strings.Repeat("x", 100)))

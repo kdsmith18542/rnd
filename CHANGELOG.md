@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- In long sessions the analyst always receives your latest message word for word,
+  and keeps the results of the tool calls it is working on. Results too large for
+  the model's context are shortened with a note instead of being left out.
+
 ## [0.3.4] - 2026-12-31
 
 ### Security
