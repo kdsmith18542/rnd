@@ -8,6 +8,7 @@ import (
 	"github.com/kdsmith18542/rnd/internal/model"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -644,6 +645,7 @@ func TestFetchPDFFallsBackToArxiv(t *testing.T) {
 	}))
 	defer files.Close()
 	svc.ArxivPDFBaseURL = files.URL + "/arxiv"
+	svc.dl = newPDFClient(func(netip.Addr) bool { return true })
 	if _, err := st.SavePaper(&model.Paper{Title: "Blocked", ArxivID: "2401.00055", PDFURL: files.URL + "/publisher"}); err != nil {
 		t.Fatal(err)
 	}

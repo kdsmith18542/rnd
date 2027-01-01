@@ -41,6 +41,9 @@ link first, then arXiv, OpenAlex and, when an email is set, Unpaywall if that
 link does not yield a PDF), stores it under `~/.local/share/rnd/`, extracts text
 with `pdftotext` and can return the passages that best match a query.
 
+PDF links are followed only to public internet addresses, redirects included. A PDF on
+your own computer or network can be added with `rnd source add` instead.
+
 Extracted text is saved in SQLite and indexed into the library FTS5 search, so
 `rnd library search` and the GUI library search match passages in the full text
 as well as titles, abstracts, notes and tags, and show a matching excerpt. `research_fulltext` query results include 1-based PDF

@@ -144,12 +144,12 @@ func (s *Service) downloadPDF(ctx context.Context, pdfURL, dest string) error {
 	req.Header.Set("Accept", "application/pdf,*/*;q=0.8")
 	resp, err := s.dl.Do(req)
 	if err != nil {
-		return fmt.Errorf("download PDF: %w", err)
+		return fmt.Errorf("download PDF from %s: %w", pdfURL, fetchProblem(err))
 	}
 	defer resp.Body.Close()
+	// Errors reach the model, so they never quote what the server sent.
 	if resp.StatusCode != 200 {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("download PDF: HTTP %d from %s (%s)", resp.StatusCode, pdfURL, truncate(extractErrorMessage(string(snippet)), 160))
+		return fmt.Errorf("download PDF: HTTP %d from %s", resp.StatusCode, pdfURL)
 	}
 	// A unique temp name keeps parallel downloads of one paper from clobbering each other.
 	f, err := os.CreateTemp(filepath.Dir(dest), filepath.Base(dest)+".*.tmp")
@@ -162,7 +162,11 @@ func (s *Service) downloadPDF(ctx context.Context, pdfURL, dest string) error {
 	closeErr := f.Close()
 	if copyErr != nil {
 		os.Remove(tmp)
-		return fmt.Errorf("download PDF: %w", copyErr)
+		var local *os.PathError // writing the file failed, not the download
+		if errors.As(copyErr, &local) {
+			return fmt.Errorf("save PDF: %w", copyErr)
+		}
+		return fmt.Errorf("download PDF from %s: %w", pdfURL, fetchProblem(copyErr))
 	}
 	if closeErr != nil {
 		os.Remove(tmp)
@@ -183,8 +187,10 @@ func (s *Service) downloadPDF(ctx context.Context, pdfURL, dest string) error {
 	}
 	if string(head) != "%PDF-" {
 		os.Remove(tmp)
-		ct := resp.Header.Get("Content-Type")
-		return fmt.Errorf("URL did not return a PDF (content-type %q): %s", ct, pdfURL)
+		if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html") {
+			return fmt.Errorf("URL returned a web page instead of a PDF: %s", pdfURL)
+		}
+		return fmt.Errorf("URL did not return a PDF: %s", pdfURL)
 	}
 	return os.Rename(tmp, dest)
 }

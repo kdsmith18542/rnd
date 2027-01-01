@@ -69,7 +69,7 @@ func New(cfg *config.Manager, st *store.Store) *Service {
 		ArxivBaseURL:    DefaultArxivBaseURL,
 		ArxivPDFBaseURL: DefaultArxivPDFBaseURL,
 		client:          &http.Client{Timeout: 45 * time.Second},
-		dl:              &http.Client{Timeout: 150 * time.Second},
+		dl:              newPDFClient(isPublicAddr),
 		sleepFn:         sleepCtx,
 	}
 }

@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Exporting a document no longer follows symbolic links. If `rnd-docs`, or the file in
   it, is a link, the export is refused; choose the destination with
   `rnd doc export -o` instead.
+- PDF downloads connect only to public internet addresses, and this is checked again
+  after every redirect. Proxies set through `HTTPS_PROXY` keep working. Download
+  errors no longer include text from the server's reply.
 
 ### Changed
 
