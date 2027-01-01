@@ -70,7 +70,7 @@ func newSourceCmd() *cobra.Command {
 			"rnd source access <id> on.",
 	}
 
-	var addProject, addInclude string
+	var addProject, addInclude, addExclude string
 	var addAI, addHistory, addOutside, addJSON bool
 	add := &cobra.Command{
 		Use:   "add <folder>",
@@ -84,7 +84,7 @@ func newSourceCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				opt := source.LinkOptions{Include: splitCSV(addInclude), AIAccess: addAI, KeepHistory: addHistory, AllowOutside: addOutside}
+				opt := source.LinkOptions{Include: splitCSV(addInclude), Exclude: splitCSV(addExclude), AIAccess: addAI, KeepHistory: addHistory, AllowOutside: addOutside}
 				if err := source.Check(pr, args[0], opt); err != nil {
 					var outside *source.OutsideError
 					if errors.As(err, &outside) {
@@ -121,6 +121,7 @@ func newSourceCmd() *cobra.Command {
 	}
 	add.Flags().StringVarP(&addProject, "project", "p", "", projectFlagHelp)
 	add.Flags().StringVar(&addInclude, "include", "", "File name patterns to index, comma-separated (default: "+strings.Join(source.DefaultInclude, ",")+")")
+	add.Flags().StringVar(&addExclude, "exclude", "", "File name patterns to leave out, comma-separated, e.g. *.go.txt")
 	add.Flags().BoolVar(&addAI, "allow-ai", false, "Let AI models read the folder")
 	add.Flags().BoolVar(&addHistory, "keep-history", false, "Keep the text of earlier versions in rnd's database")
 	add.Flags().BoolVar(&addOutside, "outside", false, "Allow a folder outside the project")
@@ -188,6 +189,9 @@ func newSourceCmd() *cobra.Command {
 				w := cmd.OutOrStdout()
 				fmt.Fprintf(w, "%s\n  id: %s\n  folder: %s\n  patterns: %s\n  AI access: %s\n  keep history: %s\n  files: %d (%d passages)\n  status: %s\n",
 					src.Title, src.ID, src.Location, strings.Join(src.Include, ", "), onOff(src.AIAccess), onOff(src.KeepHistory), src.Files, src.Passages, src.Status)
+				if len(src.Exclude) > 0 {
+					fmt.Fprintf(w, "  left out: %s\n", strings.Join(src.Exclude, ", "))
+				}
 				if src.StatusDetail != "" {
 					fmt.Fprintf(w, "  detail: %s\n", src.StatusDetail)
 				}
@@ -288,6 +292,38 @@ func newSourceCmd() *cobra.Command {
 		},
 	}
 
+	var excludeClear bool
+	exclude := &cobra.Command{
+		Use:   "exclude <source-id> <patterns>",
+		Short: "Choose which files of a linked folder to leave out",
+		Long:  "Leave out files whose names match the patterns, comma-separated, such as '*.go.txt'.\nThe patterns replace any set before. Versions already kept of those files stay.",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			patterns := []string{}
+			if len(args) == 2 {
+				patterns = splitCSV(args[1])
+			}
+			if (len(patterns) == 0) != excludeClear {
+				return errors.New("give the patterns to leave out, or --clear to leave nothing out")
+			}
+			ctx, cancel := signalContext()
+			defer cancel()
+			return withRuntime(func(rt *Runtime) error {
+				src, err := getSource(rt, args[0])
+				if err != nil {
+					return err
+				}
+				report, err := source.SetExclude(ctx, rt.Store, src, patterns)
+				if err != nil {
+					return err
+				}
+				printRefresh(cmd.OutOrStdout(), src, report)
+				return nil
+			})
+		},
+	}
+	exclude.Flags().BoolVar(&excludeClear, "clear", false, "Leave nothing out")
+
 	var historyPrivate bool
 	history := &cobra.Command{
 		Use:   "history <source-id> [file] [version]",
@@ -369,12 +405,12 @@ func newSourceCmd() *cobra.Command {
 	}
 	remove.Flags().BoolVar(&removeHistory, "delete-history", false, "Also delete the versions rnd kept")
 
-	cmd.AddCommand(add, list, show, newSourceSearchCmd(), refresh, access, keep, history, remove)
+	cmd.AddCommand(add, list, show, newSourceSearchCmd(), refresh, access, exclude, keep, history, remove)
 	return cmd
 }
 
 func warnPrivate(cmd *cobra.Command) {
-	fmt.Fprintln(cmd.ErrOrStderr(), "Warning: this includes text from folders whose AI access is off. Do not run it from an AI agent.")
+	fmt.Fprintln(cmd.ErrOrStderr(), "Warning: this includes text from folders whose AI access is off. If an AI agent runs this, or you run it inside an AI chat or coding app, that text goes to its provider.")
 }
 
 func newSourceSearchCmd() *cobra.Command {
@@ -386,7 +422,8 @@ func newSourceSearchCmd() *cobra.Command {
 		Short: "Search the text of linked folders",
 		Long: "Search the text of linked folders by passage. Files that changed are read again first.\n\n" +
 			"rnd cannot tell whether you or an AI agent runs this command, so folders whose AI\n" +
-			"access is off are left out unless you add --include-private.",
+			"access is off are left out unless you add --include-private.\n\n" +
+			"A partial match lacks some of the search words.",
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := strings.Join(args, " ")
@@ -431,11 +468,14 @@ func newSourceSearchCmd() *cobra.Command {
 					} else {
 						where += fmt.Sprintf(":%d-%d", h.LineStart, h.LineEnd)
 					}
+					if h.Partial {
+						where += "  (partial match)"
+					}
 					fmt.Fprintln(w, where)
 					if h.Heading != "" {
 						fmt.Fprintf(w, "  [%s]\n", h.Heading)
 					}
-					fmt.Fprintf(w, "  %s\n", research.TruncateText(strings.Join(strings.Fields(h.Text), " "), 400))
+					fmt.Fprintf(w, "  %s\n", research.TruncateText(h.Preview, 1000))
 				}
 				return nil
 			})

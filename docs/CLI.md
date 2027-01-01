@@ -22,10 +22,11 @@ rnd doc restore <document-id> <version>           # make one current again (undo
 rnd doc import brief.md --kind literature_review [--title T] [-p <project>]
 rnd doc update <document-id> brief.md             # replace the text, keep the old version
 rnd doc export <document-id> [-o out.md|-]        # default: <project>/rnd-docs/<filename>; - = stdout
-rnd source add <folder> [--allow-ai] [--keep-history] [--outside] [--include '*.md,*.txt'] [-p <project>]
+rnd source add <folder> [--allow-ai] [--keep-history] [--outside] [--include '*.md,*.txt'] [--exclude '*.go.txt'] [-p <project>]
 rnd source search "cache layout" [--source <id>] [--include-private] [-n 10] [--json]
 rnd source list | show <id> | refresh <id> | remove <id> [--delete-history]
 rnd source access <id> on|off                     # let AI models read a linked folder, or stop them
+rnd source exclude <id> '*.go.txt' | --clear         # leave files out of a folder already linked
 rnd source keep-history <id> on|off
 rnd source history <id> [file] [version]          # list kept versions, or print one
 rnd providers | rnd models [--provider P] | rnd usage
@@ -57,11 +58,13 @@ without copying it. rnd indexes the files where they are and, before each search
 re-reads those whose size or modification time changed.
 
 - **Files:** `*.md`, `*.txt`, `*.rst` and `*.pdf` unless you pass `--include`.
+  `--exclude`, or `rnd source exclude` later, leaves out some of those.
   Text files can be up to 2 MB and PDFs up to 80 MB. Files git ignores are
   included. Secret files such as `.env`, symbolic links, hidden folders and
   `node_modules` are not. `rnd source show` lists files that could not be indexed.
 - **Results** are passages, with their heading and line numbers or PDF page. At
-  most three come from one file while other files still have matches.
+  most three come from one file while other files still have matches. A result
+  marked as a partial match lacks some of the search words.
 - **AI access is off by default.** While it is off, the built-in analyst cannot
   read anything in the folder, including files it could read before you linked it.
   Turning it on lets the analyst's project tools read the indexed files, even if
@@ -69,8 +72,9 @@ re-reads those whose size or modification time changed.
   the project can be searched here but not by the analyst yet.
 - `rnd source search` leaves out folders whose AI access is off, because rnd cannot
   tell you from an AI agent running the command. Add `--include-private` when you
-  run it yourself. This prevents accidents; an agent with a shell can open the
-  files directly.
+  run it yourself, in a terminal outside any AI app: output shown in an AI chat or
+  coding app goes to its provider too. This prevents accidents; an agent with a
+  shell can open the files directly.
 - **Unavailable folders** (an unplugged disk, for example) keep their index, and
   searches say that the text may be old.
 - **`--keep-history`** stores each version of a text file that rnd notices. Edits

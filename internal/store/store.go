@@ -175,6 +175,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := st.migrateSources(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate sources: %w", err)
+	}
 	if err := st.migrateLibraryFTS(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate library search index: %w", err)

@@ -55,6 +55,22 @@ func TestSourceWorkflow(t *testing.T) {
 		t.Errorf("private search = %q, %q, %v", out, stderr, err)
 	}
 
+	if !strings.Contains(stderr, "inside an AI chat") {
+		t.Errorf("warning = %q", stderr)
+	}
+	if out, _, err := runCLI(t, "source", "search", "walrus", "penguin", "-p", dir, "--include-private"); err != nil || !strings.Contains(out, "(partial match)") {
+		t.Errorf("partial match = %q, %v", out, err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "main.go.txt"), []byte("walrus"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := runCLI(t, "source", "exclude", id, "*.go.txt"); err != nil || !strings.Contains(out, "0 added") {
+		t.Errorf("exclude = %q, %v", out, err)
+	}
+	if _, _, err := runCLI(t, "source", "exclude", id); err == nil {
+		t.Error("exclude without patterns cleared them")
+	}
+
 	if out, _, err := runCLI(t, "source", "access", id, "on"); err != nil || !strings.Contains(out, "will be sent to the model provider") {
 		t.Errorf("access on = %q, %v", out, err)
 	}

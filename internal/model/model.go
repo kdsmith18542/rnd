@@ -232,6 +232,7 @@ type Source struct {
 	Title        string    `json:"title"`
 	Location     string    `json:"location"` // absolute path, symlinks resolved
 	Include      []string  `json:"include"`  // file name patterns
+	Exclude      []string  `json:"exclude"`  // patterns left out even if included
 	AIAccess     bool      `json:"ai_access"`
 	KeepHistory  bool      `json:"keep_history"`
 	Status       string    `json:"status"`
@@ -269,6 +270,8 @@ type Passage struct {
 type PassageHit struct {
 	SourceID string `json:"source_id"`
 	Path     string `json:"path"`
+	Partial  bool   `json:"partial"` // some search words are missing
+	Preview  string `json:"preview"` // the part of the text that matched
 	Passage
 }
 
