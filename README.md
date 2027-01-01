@@ -22,6 +22,10 @@ projects. It combines three things that normally live in separate tools:
    literature reviews and research papers. It **never edits code or runs shell
    commands**.
 
+You can also link folders of your own notes, plans and PDFs and search them in
+place ([linked folders](docs/CLI.md#linked-folders)). AI models cannot read a
+linked folder until you allow it.
+
 > **Platform:** Prebuilt binaries are provided for Linux and macOS (`amd64` /
 > `arm64`); the UI is a React/TypeScript bundle embedded in a single Go 1.26
 > binary.
@@ -40,8 +44,8 @@ Download the latest Linux or macOS binary (`amd64` or `arm64`) from
 [GitHub Releases](https://github.com/kdsmith18542/rnd/releases), then run it:
 
 ```bash
-tar -xzf rnd_0.3.3_linux_amd64.tar.gz   # choose your OS/arch
-cd rnd_0.3.3_linux_amd64
+tar -xzf rnd_0.3.4_linux_amd64.tar.gz   # choose your OS/arch
+cd rnd_0.3.4_linux_amd64
 ./rnd gui
 ```
 
