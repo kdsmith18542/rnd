@@ -21,9 +21,12 @@ that go into the system prompt.
 
 - **Secret files**, always, even if git tracks them: `.env*` and `*.env` (but not
   `.env.example`, `.sample`, `.template` or `.dist`), private keys and key stores
-  (`*.pem`, `*.key`, `*.p12`, `id_rsa`, ...), `.npmrc`, `.netrc`, `.pypirc`,
-  `credentials.json`, `*.tfstate`, and anything in `.git`, `.ssh`, `.aws`,
-  `.gnupg` or `.kube`. Only names are checked: a password pasted into an ordinary
+  (`*.pem`, `*.key`, `*.p12`, `id_rsa`, ...), `.npmrc`, `.yarnrc.yml`, `.netrc`,
+  `.pypirc`, `credentials.json`, `service-account.json`,
+  `application_default_credentials.json`, `secrets.yaml` (also `.yml`, `.json` and
+  `.toml`), `*.tfstate`, `*.tfvars` (but not `example.tfvars`), `.vault-token`,
+  `kubeconfig`, `.cargo/credentials.toml`, `gh/hosts.yml`, and anything in `.git`,
+  `.ssh`, `.aws`, `.gnupg` or `.kube`. Only names are checked: a password pasted into an ordinary
   file is not detected.
 - **Files git ignores**, including through nested repositories, `.git/info/exclude`
   and your global ignore file. Files git tracks stay readable. If git is missing

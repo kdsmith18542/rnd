@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PDF downloads connect only to public internet addresses, and this is checked again
   after every redirect. Proxies set through `HTTPS_PROXY` keep working. Download
   errors no longer include text from the server's reply.
+- More credential files are withheld from the analyst and left out of linked folders,
+  even if git tracks them: `*.tfvars`, `secrets.yaml`, service account keys,
+  `application_default_credentials.json`, `.vault-token`, `.yarnrc.yml`, `kubeconfig`,
+  Cargo credentials and the GitHub CLI's `hosts.yml`. See
+  [private files](docs/ANALYST.md#private-files).
 
 ### Changed
 

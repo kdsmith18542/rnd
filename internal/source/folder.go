@@ -133,7 +133,7 @@ func resolve(pr *model.Project, dir string, opt LinkOptions) (string, []string, 
 	} else if !info.IsDir() {
 		return "", nil, fmt.Errorf("%s is not a folder", abs)
 	}
-	if IsSecret(filepath.ToSlash(abs)) {
+	if IsSecretFolder(filepath.ToSlash(abs)) {
 		return "", nil, fmt.Errorf("%s usually holds credentials and cannot be linked", abs)
 	}
 	if !within(pr.Path, abs) && !opt.AllowOutside {

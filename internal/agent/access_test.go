@@ -396,3 +396,19 @@ func TestLinkedFolderAccess(t *testing.T) {
 		}
 	})
 }
+
+func TestFolderNamedLikeASecretStaysReadable(t *testing.T) {
+	isolateGit(t)
+	root := t.TempDir()
+	git(t, root, "init", "-q")
+	put(t, root, "pkg/kubeconfig/loader.go", "zebra loader\n")
+	put(t, root, "deploy/kubeconfig", planted)
+	if out, err := runTool(t, root, "project_files", `{"path":"pkg/kubeconfig"}`); err != nil || !strings.Contains(out, "loader.go") {
+		t.Errorf("list folder = %q, %v", out, err)
+	}
+	for _, p := range []string{"deploy/kubeconfig", "deploy/missing/kubeconfig"} {
+		if _, err := runTool(t, root, "project_read", fmt.Sprintf(`{"path":%q}`, p)); err == nil || !strings.Contains(err.Error(), "is private") {
+			t.Errorf("read %s: %v", p, err)
+		}
+	}
+}

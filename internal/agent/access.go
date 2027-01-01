@@ -64,15 +64,19 @@ func (a *projectAccess) linkedFolder(rel string) *model.Source {
 
 // open resolves a requested path and refuses it when it is private. An ignored
 // directory is not refused, because git may still track files inside it: callers
-// filter its files and pass on the returned note. The check comes before any
-// stat, so a refusal does not reveal whether the file exists.
+// filter its files and pass on the returned note. A refusal does not reveal
+// whether the file exists.
 func (a *projectAccess) open(requested string) (full, rel, note string, err error) {
 	full, rel, err = resolveInside(a.root, requested)
 	if err != nil {
 		return "", "", "", err
 	}
 	// The requested name matters too: .env may be a link to another file.
-	if source.IsSecret(rel) || source.IsSecret(path.Base(filepath.ToSlash(strings.TrimSpace(requested)))) {
+	isSecret := source.IsSecret
+	if st, serr := os.Stat(full); serr == nil && st.IsDir() {
+		isSecret = source.IsSecretFolder
+	}
+	if isSecret(rel) || isSecret(path.Base(filepath.ToSlash(strings.TrimSpace(requested)))) {
 		return "", "", "", privateError(rel, "it usually holds credentials")
 	}
 	if rel == "." {
