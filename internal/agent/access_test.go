@@ -458,7 +458,7 @@ func TestPrivateFilesOnDiskThatIgnoresCase(t *testing.T) {
 	git(t, root, "config", "core.ignorecase", "false") // as in a repository made on Linux
 	put(t, root, ".gitignore", "secret-plan.md\n")
 	put(t, root, "secret-plan.md", planted)
-	put(t, root, "Docs/Public.md", "zebra\n")
+	put(t, root, "Guide/Public.md", "zebra\n")
 	if _, _, err := source.Link(context.Background(), env.store, env.project, filepath.Join(root, "notes"), source.LinkOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -488,7 +488,7 @@ func TestPrivateFilesOnDiskThatIgnoresCase(t *testing.T) {
 			t.Errorf("search %s = %s", args, out)
 		}
 	}
-	if out, err := run("project_read", `{"path":"docs/PUBLIC.md"}`); err != nil || !strings.HasPrefix(out, "Docs/Public.md ") {
+	if out, err := run("project_read", `{"path":"guide/PUBLIC.md"}`); err != nil || !strings.HasPrefix(out, "Guide/Public.md ") {
 		t.Errorf("public file = %q, %v", out, err)
 	}
 }
