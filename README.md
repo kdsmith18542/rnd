@@ -100,7 +100,7 @@ models exercise the research tools, library and document pipeline offline.
 4. **Analyst tab** — start a session and ask for an investigation or a
    deliverable. The analyst calls the same research tools, saves papers and
    notes, and writes documents.
-5. **Documents tab** — read, download, copy or **Export to project** (writes
+5. **Documents tab** — read, edit, download, copy or **Export to project** (writes
    `<project>/rnd-docs/<filename>.md`). **Citations** compares the papers a document
    cites with your library ([citation check](docs/ANALYST.md#citation-check)).
 
@@ -165,9 +165,9 @@ Please report security issues privately — see [SECURITY.md](SECURITY.md).
   issues and pull requests via `GITHUB_TOKEN`/`GH_TOKEN` (or `gh auth`), and
   cite issue/PR links. Linking documents to issues/PRs is not implemented yet.
 - Possible later work: bibliography insertion into documents, Zotero import,
-  PDF annotation, in-GUI document editing, checking claims against the papers they
-  cite, additional sources (PubMed/Europe PMC, Crossref, DBLP, Hugging Face),
-  multi-user/remote mode.
+  PDF annotation, checking claims against the papers they cite, additional
+  sources (PubMed/Europe PMC, Crossref, DBLP, Hugging Face), multi-user/remote
+  mode.
 
 ## Related projects
 

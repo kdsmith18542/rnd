@@ -72,7 +72,9 @@ review notes and documents before you act on them.
 Documents live in `rnd`'s SQLite database (not in the project folder) until you
 export them. Every revision keeps the previous version, which you can read and
 restore from the Documents tab or with `rnd doc history`; deleting a document
-deletes its history.
+deletes its history. You can edit a document's title, kind and Markdown directly
+in the Documents tab (**Edit**, then **Save** or Ctrl/⌘+S); the analyst can also
+revise it with `write_document`, and the CLI with `rnd doc update`.
 
 The project's `README`, `AGENTS.md`, library and documents are part of every
 session, so research compounds over time. SQLite FTS5 indexes:
