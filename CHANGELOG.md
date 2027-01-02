@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Service (`secret-tool`, Linux) or Keychain (`security`, macOS), keeps new keys
   there, and moves them back when disabled. Environment variables still override
   the keychain, and `rnd doctor` checks that an enabled keychain is available.
+- Windows is now supported: release archives are published for `windows/amd64`
+  and `windows/arm64` (zip), CI runs the Go tests and build on Windows, and the
+  data/doctor paths handle Windows browsers and folders.
 - PDF text extraction now has a built-in pure-Go fallback when `pdftotext`
   (poppler-utils) is not installed or fails on a file, so full-text extraction,
   linked-folder PDF indexing and `rnd pdf --text` keep working out of the box.

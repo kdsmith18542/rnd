@@ -31,13 +31,13 @@
 
 ## Data locations
 
-| | Linux | macOS |
-|---|---|---|
-| Config (mode `0600`) | `~/.config/rnd/config.json` | `~/Library/Application Support/rnd/config.json` |
-| Data | `~/.local/share/rnd/` | `~/Library/Application Support/rnd/` |
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| Config (mode `0600`) | `~/.config/rnd/config.json` | `~/Library/Application Support/rnd/config.json` | `%AppData%\rnd\config.json` |
+| Data | `~/.local/share/rnd/` | `~/Library/Application Support/rnd/` | `%LocalAppData%\rnd\` |
 
 The data directory holds `rnd.db` (SQLite, WAL mode), `pdfs/` and `fulltext/`.
-`XDG_DATA_HOME` is respected on both systems, and `XDG_CONFIG_HOME` on Linux.
+`XDG_DATA_HOME` is respected on Linux and macOS, and `XDG_CONFIG_HOME` on Linux.
 
 `RND_CONFIG_DIR`, `RND_DATA_DIR`, `RND_CONFIG` and `RND_DB` override these paths.
 

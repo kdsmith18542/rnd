@@ -152,12 +152,13 @@ func runDoctor(rt *Runtime) []doctorCheck {
 	checkTool("rg", "faster project search available", "optional; install ripgrep for faster project search (built-in fallback is used)", false)
 	checkTool("git", "repository metadata available", "optional; install git to record repository remotes", false)
 	opener := "xdg-open"
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		opener = "open"
+	case "windows":
+		opener = "rundll32"
 	}
-	if runtime.GOOS != "windows" {
-		checkTool(opener, "opening the GUI in a browser is supported", "optional; pass `--no-open` to `rnd gui` and open the URL manually", false)
-	}
+	checkTool(opener, "opening the GUI in a browser is supported", "optional; pass `--no-open` to `rnd gui` and open the URL manually", false)
 	return checks
 }
 

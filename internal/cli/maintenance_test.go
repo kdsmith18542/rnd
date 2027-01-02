@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -88,7 +89,7 @@ func TestBackupAndRestore(t *testing.T) {
 	if err := store.ValidateDatabase(backup); err != nil {
 		t.Fatalf("backup invalid: %v", err)
 	}
-	if st, err := os.Stat(backup); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(backup); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Errorf("backup stat = %v, %v", st, err)
 	}
 	if _, _, err := runCLI(t, "backup", backup); err == nil {

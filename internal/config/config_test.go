@@ -54,14 +54,17 @@ func TestUserDirPrecedence(t *testing.T) {
 	xdgData := filepath.Join(root, "xdg-data")
 	t.Setenv("XDG_CONFIG_HOME", xdgCfg)
 	t.Setenv("XDG_DATA_HOME", xdgData)
-	// os.UserConfigDir ignores XDG_CONFIG_HOME on macOS and uses the platform path.
-	if runtime.GOOS != "darwin" {
+	// os.UserConfigDir ignores XDG_CONFIG_HOME on macOS/Windows and uses the
+	// platform path; Windows data also uses LOCALAPPDATA instead of XDG.
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		if got, want := UserConfigDir(), filepath.Join(xdgCfg, "rnd"); got != want {
 			t.Fatalf("UserConfigDir XDG = %q, want %q", got, want)
 		}
 	}
-	if got, want := UserDataDir(), filepath.Join(xdgData, "rnd"); got != want {
-		t.Fatalf("UserDataDir XDG = %q, want %q", got, want)
+	if runtime.GOOS != "windows" {
+		if got, want := UserDataDir(), filepath.Join(xdgData, "rnd"); got != want {
+			t.Fatalf("UserDataDir XDG = %q, want %q", got, want)
+		}
 	}
 }
 
@@ -137,14 +140,14 @@ func TestLoadManagerEnvOverridesAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := st.Mode().Perm(); perm != 0o600 {
+	if perm := st.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Errorf("config file mode = %04o, want 0600", perm)
 	}
 	dirSt, err := os.Stat(cfgDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := dirSt.Mode().Perm(); perm != 0o700 {
+	if perm := dirSt.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o700 {
 		t.Errorf("config dir mode = %04o, want 0700", perm)
 	}
 }
