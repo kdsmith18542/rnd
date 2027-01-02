@@ -23,13 +23,15 @@ import (
 )
 
 const (
-	DefaultS2BaseURL       = "https://api.semanticscholar.org/graph/v1"
-	DefaultS2RecBaseURL    = "https://api.semanticscholar.org/recommendations/v1"
-	DefaultOpenAlexBaseURL = "https://api.openalex.org"
-	DefaultArxivBaseURL    = "https://export.arxiv.org/api"
-	DefaultArxivPDFBaseURL = "https://arxiv.org/pdf"
-	DefaultCrossrefBaseURL = "https://api.crossref.org"
-	DefaultPubmedBaseURL   = "https://www.ebi.ac.uk/europepmc/webservices/rest"
+	DefaultS2BaseURL          = "https://api.semanticscholar.org/graph/v1"
+	DefaultS2RecBaseURL       = "https://api.semanticscholar.org/recommendations/v1"
+	DefaultOpenAlexBaseURL    = "https://api.openalex.org"
+	DefaultArxivBaseURL       = "https://export.arxiv.org/api"
+	DefaultArxivPDFBaseURL    = "https://arxiv.org/pdf"
+	DefaultCrossrefBaseURL    = "https://api.crossref.org"
+	DefaultPubmedBaseURL      = "https://www.ebi.ac.uk/europepmc/webservices/rest"
+	DefaultDBLPBaseURL        = "https://dblp.org"
+	DefaultHuggingFaceBaseURL = "https://huggingface.co/api"
 )
 
 var userAgent = "rnd/" + version.Version + " (research workbench; https://github.com/kdsmith18542/rnd)"
@@ -40,7 +42,7 @@ var (
 )
 
 // AllSources is the default source order.
-var AllSources = []string{"s2", "openalex", "arxiv", "crossref", "pubmed"}
+var AllSources = []string{"s2", "openalex", "arxiv", "crossref", "pubmed", "dblp", "huggingface"}
 
 // Service is the shared research layer used by the CLI, MCP server, GUI API
 // and the built-in agent.
@@ -49,13 +51,15 @@ type Service struct {
 	store *store.Store
 
 	// Base URLs are fields so tests can point them at httptest servers.
-	S2BaseURL       string
-	S2RecBaseURL    string
-	OpenAlexBaseURL string
-	ArxivBaseURL    string
-	ArxivPDFBaseURL string
-	CrossrefBaseURL string
-	PubmedBaseURL   string
+	S2BaseURL          string
+	S2RecBaseURL       string
+	OpenAlexBaseURL    string
+	ArxivBaseURL       string
+	ArxivPDFBaseURL    string
+	CrossrefBaseURL    string
+	PubmedBaseURL      string
+	DBLPBaseURL        string
+	HuggingFaceBaseURL string
 
 	client  *http.Client
 	dl      *http.Client
@@ -67,18 +71,20 @@ type Service struct {
 
 func New(cfg *config.Manager, st *store.Store) *Service {
 	return &Service{
-		cfg:             cfg,
-		store:           st,
-		S2BaseURL:       DefaultS2BaseURL,
-		S2RecBaseURL:    DefaultS2RecBaseURL,
-		OpenAlexBaseURL: DefaultOpenAlexBaseURL,
-		ArxivBaseURL:    DefaultArxivBaseURL,
-		ArxivPDFBaseURL: DefaultArxivPDFBaseURL,
-		CrossrefBaseURL: DefaultCrossrefBaseURL,
-		PubmedBaseURL:   DefaultPubmedBaseURL,
-		client:          &http.Client{Timeout: 45 * time.Second},
-		dl:              newPDFClient(isPublicAddr),
-		sleepFn:         sleepCtx,
+		cfg:                cfg,
+		store:              st,
+		S2BaseURL:          DefaultS2BaseURL,
+		S2RecBaseURL:       DefaultS2RecBaseURL,
+		OpenAlexBaseURL:    DefaultOpenAlexBaseURL,
+		ArxivBaseURL:       DefaultArxivBaseURL,
+		ArxivPDFBaseURL:    DefaultArxivPDFBaseURL,
+		CrossrefBaseURL:    DefaultCrossrefBaseURL,
+		PubmedBaseURL:      DefaultPubmedBaseURL,
+		DBLPBaseURL:        DefaultDBLPBaseURL,
+		HuggingFaceBaseURL: DefaultHuggingFaceBaseURL,
+		client:             &http.Client{Timeout: 45 * time.Second},
+		dl:                 newPDFClient(isPublicAddr),
+		sleepFn:            sleepCtx,
 	}
 }
 
@@ -124,6 +130,10 @@ func (s *Service) waitLimit(ctx context.Context, source string) error {
 		key, interval = "crossref", 500*time.Millisecond
 	case "pubmed":
 		key, interval = "pubmed", 250*time.Millisecond
+	case "dblp":
+		key, interval = "dblp", 1*time.Second
+	case "huggingface":
+		key, interval = "huggingface", 500*time.Millisecond
 	default:
 		return nil
 	}
@@ -158,6 +168,12 @@ func (e *HTTPError) Error() string {
 	}
 	if e.Source == "pubmed" && e.StatusCode == 429 {
 		return "pubmed (Europe PMC) rate limited (HTTP 429): wait a moment, or search other sources"
+	}
+	if e.Source == "dblp" && e.StatusCode == 429 {
+		return "dblp rate limited (HTTP 429): DBLP allows about one request per second; wait a moment, or search other sources"
+	}
+	if e.Source == "huggingface" && e.StatusCode == 429 {
+		return "huggingface rate limited (HTTP 429): wait a moment, or search other sources"
 	}
 	msg := extractErrorMessage(e.Body)
 	base := fmt.Sprintf("%s: HTTP %d", e.Source, e.StatusCode)

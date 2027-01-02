@@ -122,7 +122,7 @@ compact records; `rnd library … --brief` also trims notes to 500 characters.
 `literature_review`, `memo`, plus aliases like `review`). Blank, stopword-only or
 punctuation-only search queries are rejected with an explicit error. `rnd search`
 with no `--source` queries all sources (`s2`, `openalex`, `arxiv`, `crossref`,
-`pubmed`).
+`pubmed`, `dblp`, `huggingface`).
 
 ## Bibliographic export
 

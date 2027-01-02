@@ -7,6 +7,8 @@
 | **arXiv** | none | freshest preprints, PDFs |
 | **Crossref** | none (set the contact email for the polite pool) | broad DOI metadata, authors, venue, citation counts and PDF links |
 | **PubMed / Europe PMC** | none | biomedical literature via Europe PMC, including PubMed IDs, abstracts, journal metadata and open-access PDF links |
+| **DBLP** | none | computer science venues and authors, bibliographic metadata, DOI and PDF links |
+| **Hugging Face Papers** | none | trending and recent machine-learning papers with summaries, AI keywords, authors and arXiv PDFs |
 
 ## Search and caching behavior
 
@@ -32,12 +34,15 @@ with a fresh burst:
 - OpenAlex: 10 req/s.
 - Crossref: one request per 0.5 s (the contact email is sent as `mailto` for the polite pool).
 - PubMed/Europe PMC: one request per 0.25 s.
+- DBLP: one request per second.
+- Hugging Face Papers: one request per 0.5 s.
 
 All sources are queried by default. Use `--source` (`rnd search`) or the
 `sources` parameter (MCP, HTTP API, analyst) to pick a subset: `s2`, `openalex`,
-`arxiv`, `crossref`, `pubmed` (aliases `europepmc`, `europe-pmc` and `pmc` map to
-`pubmed`). `pubmed:` PMIDs also resolve through Europe PMC when OpenAlex and
-Semantic Scholar do not have the record.
+`arxiv`, `crossref`, `pubmed` (aliases `europepmc`, `europe-pmc`, `pmc`),
+`dblp`, `huggingface` (aliases `hf`, `huggingface-papers`). `pubmed:` PMIDs also
+resolve through Europe PMC when OpenAlex and Semantic Scholar do not have the
+record.
 
 arXiv queries drop stopwords and fall back from a strict AND to an OR form when
 the strict query has no hits. When a Semantic Scholar key is configured it is
