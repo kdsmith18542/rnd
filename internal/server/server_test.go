@@ -836,6 +836,38 @@ func TestBibliographyEndpoints(t *testing.T) {
 	}
 }
 
+func TestConfigBudgetsAndFallbackModels(t *testing.T) {
+	s := newTestServer(t, false)
+	code, raw := s.req(http.MethodPut, "/api/config", s.token, map[string]any{
+		"fallback_models": []string{"openrouter/model-a", "mimo/model-b"},
+		"max_run_tokens":  5000,
+		"max_run_cost":    1.5,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("put config: %d %s", code, raw)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg["max_run_tokens"] != 5000.0 || cfg["max_run_cost"] != 1.5 || len(cfg["fallback_models"].([]any)) != 2 {
+		t.Fatalf("public config = %v", cfg)
+	}
+	got := s.cfg.Get()
+	if got.MaxRunTokens != 5000 || got.MaxRunCost != 1.5 || len(got.FallbackModels) != 2 {
+		t.Fatalf("stored config = %+v", got)
+	}
+	for name, body := range map[string]map[string]any{
+		"negative tokens": {"max_run_tokens": -1},
+		"negative cost":   {"max_run_cost": -0.5},
+		"unknown model":   {"fallback_models": []string{"unknown/model"}},
+	} {
+		if code, _ := s.req(http.MethodPut, "/api/config", s.token, body); code != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", name, code)
+		}
+	}
+}
+
 func FuzzOriginAllowed(f *testing.F) {
 	for _, seed := range [][2]string{
 		{"", "127.0.0.1:8765"},

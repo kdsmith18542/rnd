@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -35,6 +37,9 @@ type Config struct {
 	DefaultModel      string              `json:"default_model,omitempty"`
 	DefaultProjectID  string              `json:"default_project_id,omitempty"`
 	MaxSteps          int                 `json:"max_steps,omitempty"`
+	MaxRunTokens      int                 `json:"max_run_tokens,omitempty"`
+	MaxRunCost        float64             `json:"max_run_cost,omitempty"`
+	FallbackModels    []string            `json:"fallback_models,omitempty"`
 	EnableMock        bool                `json:"enable_mock,omitempty"`
 	UseKeychain       bool                `json:"use_keychain,omitempty"`
 }
@@ -65,6 +70,9 @@ func (c Config) clone() Config {
 			out.ExtraModels[k] = append([]string(nil), v...)
 		}
 	}
+	if c.FallbackModels != nil {
+		out.FallbackModels = append([]string(nil), c.FallbackModels...)
+	}
 	return out
 }
 
@@ -87,6 +95,19 @@ func applyEnv(c *Config) {
 	set(&c.OpenCodeBaseURL, "RND_OPENCODE_BASE_URL")
 	set(&c.OpenRouterBaseURL, "RND_OPENROUTER_BASE_URL")
 	set(&c.DefaultModel, "RND_DEFAULT_MODEL")
+	if v := strings.TrimSpace(os.Getenv("RND_FALLBACK_MODELS")); v != "" {
+		c.FallbackModels = splitList(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("RND_MAX_RUN_TOKENS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			c.MaxRunTokens = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("RND_MAX_RUN_COST")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			c.MaxRunCost = f
+		}
+	}
 	if v := strings.TrimSpace(os.Getenv("RND_ENABLE_MOCK")); v == "1" || strings.EqualFold(v, "true") {
 		c.EnableMock = true
 	}
@@ -311,6 +332,9 @@ var ValidConfigKeys = []string{
 	"default_model",
 	"default_project_id",
 	"max_steps",
+	"max_run_tokens",
+	"max_run_cost",
+	"fallback_models",
 	"enable_mock",
 	"use_keychain",
 }
@@ -361,6 +385,27 @@ func SetKey(c *Config, key, value string) error {
 			return fmt.Errorf("max_steps must be a positive integer")
 		}
 		c.MaxSteps = n
+	case "max_run_tokens":
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 {
+			return fmt.Errorf("max_run_tokens must be a non-negative integer (0 = unlimited)")
+		}
+		c.MaxRunTokens = n
+	case "max_run_cost":
+		f, err := strconv.ParseFloat(value, 64)
+		if err != nil || f < 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Errorf("max_run_cost must be a non-negative number of USD (0 = unlimited)")
+		}
+		c.MaxRunCost = f
+	case "fallback_models":
+		var list []string
+		for _, ref := range splitList(value) {
+			if !strings.Contains(ref, "/") || strings.ContainsAny(ref, " \t\r\n") {
+				return fmt.Errorf("invalid model %q in fallback_models: use provider/model", ref)
+			}
+			list = append(list, ref)
+		}
+		c.FallbackModels = list
 	case "enable_mock":
 		c.EnableMock = value == "1" || strings.EqualFold(value, "true") || strings.EqualFold(value, "yes")
 	case "use_keychain":
@@ -408,6 +453,12 @@ func GetKey(c *Config, key string, reveal bool) (string, error) {
 		v = c.DefaultProjectID
 	case "max_steps":
 		v = fmt.Sprintf("%d", c.MaxSteps)
+	case "max_run_tokens":
+		v = fmt.Sprintf("%d", c.MaxRunTokens)
+	case "max_run_cost":
+		v = strconv.FormatFloat(c.MaxRunCost, 'f', -1, 64)
+	case "fallback_models":
+		v = strings.Join(c.FallbackModels, ",")
 	case "enable_mock":
 		v = fmt.Sprintf("%t", c.EnableMock)
 	case "use_keychain":

@@ -19,7 +19,8 @@ func clearConfigEnv(t *testing.T) {
 		"RND_OPENALEX_API_KEY", "OPENALEX_API_KEY", "RND_OPENALEX_EMAIL",
 		"OPENCODE_API_KEY", "OPENROUTER_API_KEY", "MIMO_API_KEY",
 		"RND_MIMO_BASE_URL", "RND_OPENCODE_BASE_URL", "RND_OPENROUTER_BASE_URL",
-		"RND_DEFAULT_MODEL", "RND_ENABLE_MOCK",
+		"RND_DEFAULT_MODEL", "RND_ENABLE_MOCK", "RND_FALLBACK_MODELS",
+		"RND_MAX_RUN_TOKENS", "RND_MAX_RUN_COST",
 	} {
 		t.Setenv(k, "")
 	}
@@ -152,6 +153,21 @@ func TestLoadManagerEnvOverridesAndPermissions(t *testing.T) {
 	}
 }
 
+func TestBudgetAndFallbackEnvOverrides(t *testing.T) {
+	setTempDirs(t)
+	t.Setenv("RND_FALLBACK_MODELS", "openrouter/a, mimo/b")
+	t.Setenv("RND_MAX_RUN_TOKENS", "4200")
+	t.Setenv("RND_MAX_RUN_COST", "0.75")
+	m, err := LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := m.Get()
+	if !reflect.DeepEqual(got.FallbackModels, []string{"openrouter/a", "mimo/b"}) || got.MaxRunTokens != 4200 || got.MaxRunCost != 0.75 {
+		t.Fatalf("env overrides = %+v", got)
+	}
+}
+
 func TestLoadManagerPathOverridesAndMissingFile(t *testing.T) {
 	setTempDirs(t)
 	root := t.TempDir()
@@ -229,6 +245,29 @@ func TestConfigKeysMaskingAndParsing(t *testing.T) {
 	}
 	if v, err := GetKey(c, "mimo_models", false); err != nil || v != "a,b,c,d" {
 		t.Errorf("GetKey mimo_models = %q, %v", v, err)
+	}
+	if err := SetKey(c, "max_run_tokens", "150000"); err != nil || c.MaxRunTokens != 150000 {
+		t.Errorf("max_run_tokens: %v %d", err, c.MaxRunTokens)
+	}
+	if err := SetKey(c, "max_run_cost", "2.5"); err != nil || c.MaxRunCost != 2.5 {
+		t.Errorf("max_run_cost: %v %v", err, c.MaxRunCost)
+	}
+	if err := SetKey(c, "fallback_models", "openrouter/m1, mimo/m2"); err != nil || !reflect.DeepEqual(c.FallbackModels, []string{"openrouter/m1", "mimo/m2"}) {
+		t.Errorf("fallback_models: %v %v", err, c.FallbackModels)
+	}
+	if v, err := GetKey(c, "fallback_models", false); err != nil || v != "openrouter/m1,mimo/m2" {
+		t.Errorf("GetKey fallback_models = %q, %v", v, err)
+	}
+	for key, bad := range map[string]string{
+		"max_run_tokens": "-1", "max_run_cost": "-0.1", "fallback_models": "not-a-model",
+	} {
+		cc := &Config{}
+		if err := SetKey(cc, key, bad); err == nil {
+			t.Errorf("%s=%q should fail", key, bad)
+		}
+	}
+	if _, err := GetKey(c, "max_run_tokens", false); err != nil {
+		t.Error(err)
 	}
 	if err := SetKey(c, "unknown_key", "x"); err == nil {
 		t.Error("unknown key should fail")

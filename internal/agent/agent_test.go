@@ -40,6 +40,7 @@ type scriptedProvider struct {
 	id       string
 	mu       sync.Mutex
 	script   []*llm.ChatResult
+	errs     []error
 	calls    int
 	requests []llm.ChatRequest
 	block    bool
@@ -68,6 +69,11 @@ func (p *scriptedProvider) Chat(ctx context.Context, req llm.ChatRequest, h llm.
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.requests = append(p.requests, req)
+	if p.calls < len(p.errs) && p.errs[p.calls] != nil {
+		err := p.errs[p.calls]
+		p.calls++
+		return nil, err
+	}
 	if p.calls >= len(p.script) {
 		return &llm.ChatResult{Content: "done"}, nil
 	}
@@ -1147,6 +1153,118 @@ func TestProjectSearchReportsWhatItLeavesOut(t *testing.T) {
 
 // A document is saved whatever its citations look like, and the analyst is told
 // what to correct.
+func TestRunFallsBackToConfiguredModel(t *testing.T) {
+	env := newTestEnv(t)
+	env.prov.errs = []error{fmt.Errorf("primary unavailable")}
+	backup := &scriptedProvider{id: "backup", script: []*llm.ChatResult{{Content: "backup answer"}}}
+	env.reg.Register(backup)
+	if _, err := env.cfg.Update(func(c *config.Config) error {
+		c.FallbackModels = []string{"fake/chat", "backup/chat"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sess := env.newSession("fake/chat")
+	if err := env.runner.Run(context.Background(), sess.ID, "hello"); err != nil {
+		t.Fatalf("run with fallback: %v", err)
+	}
+	if backup.calls != 1 || env.prov.calls != 1 {
+		t.Fatalf("calls primary=%d backup=%d", env.prov.calls, backup.calls)
+	}
+	stored, err := env.store.ListMessages(sess.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := stored[len(stored)-1]
+	if last.Role != "assistant" || last.Content != "backup answer" {
+		t.Fatalf("last message = %+v", last)
+	}
+}
+
+func TestRunReportsAllModelFailures(t *testing.T) {
+	env := newTestEnv(t)
+	env.prov.errs = []error{fmt.Errorf("primary down")}
+	backup := &scriptedProvider{id: "backup", errs: []error{fmt.Errorf("backup down")}}
+	env.reg.Register(backup)
+	if _, err := env.cfg.Update(func(c *config.Config) error {
+		c.FallbackModels = []string{"backup/chat"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sess := env.newSession("fake/chat")
+	err := env.runner.Run(context.Background(), sess.ID, "hello")
+	if err == nil || !strings.Contains(err.Error(), "all models failed") || !strings.Contains(err.Error(), "primary down") || !strings.Contains(err.Error(), "backup down") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRunTokenBudgetStopsBeforeTools(t *testing.T) {
+	env := newTestEnv(t, &llm.ChatResult{
+		ToolCalls: []model.ToolCall{{ID: "c1", Name: "research_search", Arguments: `{"query":"x","sources":["arxiv"]}`}},
+		Usage:     model.Usage{PromptTokens: 60, CompletionTokens: 50, TotalTokens: 110},
+	})
+	if _, err := env.cfg.Update(func(c *config.Config) error {
+		c.MaxRunTokens = 100
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sess := env.newSession("fake/chat")
+	err := env.runner.Run(context.Background(), sess.ID, "search")
+	if err == nil || !strings.Contains(err.Error(), "max_run_tokens=100") || !strings.Contains(err.Error(), "110 tokens") {
+		t.Fatalf("err = %v", err)
+	}
+	if env.prov.calls != 1 || env.arxivHits.Load() != 0 {
+		t.Fatalf("calls = %d, arxiv hits = %d; the tool should not run after the budget is reached", env.prov.calls, env.arxivHits.Load())
+	}
+}
+
+func TestRunCostBudgetStopsBeforeTools(t *testing.T) {
+	env := newTestEnv(t, &llm.ChatResult{
+		ToolCalls: []model.ToolCall{{ID: "c1", Name: "library_list", Arguments: `{}`}},
+		Usage:     model.Usage{TotalTokens: 10, Cost: 0.05},
+	})
+	if _, err := env.cfg.Update(func(c *config.Config) error {
+		c.MaxRunCost = 0.01
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sess := env.newSession("fake/chat")
+	err := env.runner.Run(context.Background(), sess.ID, "list")
+	if err == nil || !strings.Contains(err.Error(), "max_run_cost=$0.0100") || !strings.Contains(err.Error(), "$0.0500") {
+		t.Fatalf("err = %v", err)
+	}
+	if env.prov.calls != 1 {
+		t.Fatalf("calls = %d", env.prov.calls)
+	}
+}
+
+func TestRunBudgetAllowsWorkUnderLimitAndCompletes(t *testing.T) {
+	env := newTestEnv(t,
+		&llm.ChatResult{
+			ToolCalls: []model.ToolCall{{ID: "c1", Name: "library_list", Arguments: `{}`}},
+			Usage:     model.Usage{PromptTokens: 20, CompletionTokens: 20, TotalTokens: 40},
+		},
+		&llm.ChatResult{Content: "done", Usage: model.Usage{PromptTokens: 20, CompletionTokens: 30, TotalTokens: 50}},
+	)
+	if _, err := env.cfg.Update(func(c *config.Config) error {
+		c.MaxRunTokens = 100
+		c.MaxRunCost = 1
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sess := env.newSession("fake/chat")
+	if err := env.runner.Run(context.Background(), sess.ID, "list"); err != nil {
+		t.Fatalf("run under budget: %v", err)
+	}
+	if env.prov.calls != 2 {
+		t.Fatalf("calls = %d", env.prov.calls)
+	}
+}
+
 func TestWriteDocumentReportsCitations(t *testing.T) {
 	env := newTestEnv(t)
 	id, err := env.store.SavePaper(&model.Paper{Title: "Attention Is All You Need", ArxivID: "1706.03762", Year: 2017, Authors: []model.Author{{Name: "Ashish Vaswani"}}})
