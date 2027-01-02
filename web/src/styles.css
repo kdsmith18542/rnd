@@ -2472,6 +2472,19 @@ a:hover {
   margin-top: 3px;
 }
 
+.bibliography-list {
+  margin: 8px 0 10px;
+  padding-left: 22px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.bibliography-list li {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+.bibliography-actions {
+  padding-top: 4px;
+}
 .doc-scroll {
   flex: 1;
   overflow-y: auto;

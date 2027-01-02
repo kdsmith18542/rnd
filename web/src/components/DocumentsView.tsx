@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookPlus,
   Check,
   Copy,
   Download,
@@ -19,7 +20,8 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, api, apiURL, errorMessage } from '../api';
-import type { CitationReport, DocumentFull, DocumentSummary, DocumentVersion, LibraryItem, Project } from '../types';
+import type { Bibliography, CitationReport, DocumentFull, DocumentSummary, DocumentVersion, LibraryItem, Project } from '../types';
+import BibliographyPanel from './BibliographyPanel';
 import CitationsPanel from './CitationsPanel';
 import Markdown from './Markdown';
 import { KIND_LABEL, citationIssues, fmtBytes, timeAgo } from '../utils';
@@ -57,6 +59,10 @@ export default function DocumentsView({ project, version, onToast }: Props) {
   const [restoring, setRestoring] = useState(false);
   const [citations, setCitations] = useState<CitationReport | null>(null);
   const [citationsOpen, setCitationsOpen] = useState(false);
+  const [bib, setBib] = useState<Bibliography | null>(null);
+  const [bibOpen, setBibOpen] = useState(false);
+  const [bibLoading, setBibLoading] = useState(false);
+  const [bibInserting, setBibInserting] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
   const [draftKind, setDraftKind] = useState('memo');
@@ -115,6 +121,8 @@ export default function DocumentsView({ project, version, onToast }: Props) {
     setSelectedId('');
     setDoc(null);
     setExportedPath('');
+    setBib(null);
+    setBibOpen(false);
     setEditing(false);
     void loadDocs();
   }, [project.id, version, loadDocs]);
@@ -148,6 +156,9 @@ export default function DocumentsView({ project, version, onToast }: Props) {
     setViewing(null);
     setCitations(null);
     setCitationsOpen(false);
+    setBib(null);
+    setBibOpen(false);
+    setBibLoading(false);
     setEditing(false);
     if (!selectedId) {
       setDoc(null);
@@ -197,6 +208,44 @@ export default function DocumentsView({ project, version, onToast }: Props) {
     if (doc && !citationsOpen) void checkCitations(doc.id).catch((e) => onToast(errorMessage(e), 'error'));
   }
 
+  async function toggleBibliography() {
+    if (!doc) return;
+    const open = !bibOpen;
+    setBibOpen(open);
+    if (!open) return;
+    setBibLoading(true);
+    try {
+      const res = await api<{ bibliography: Bibliography }>(`/api/documents/${doc.id}/bibliography`);
+      if (selectedRef.current === doc.id) setBib(res.bibliography);
+    } catch (e) {
+      setBibOpen(false);
+      onToast(errorMessage(e), 'error');
+    } finally {
+      setBibLoading(false);
+    }
+  }
+
+  async function insertBibliography() {
+    if (!doc) return;
+    setBibInserting(true);
+    try {
+      const res = await api<{ document: DocumentFull; bibliography: Bibliography }>(`/api/documents/${doc.id}/bibliography`, { method: 'POST' });
+      if (selectedRef.current === doc.id) {
+        setDoc(res.document);
+        setBib(res.bibliography);
+        setExportedPath('');
+        const hist = await api<{ versions: DocumentVersion[] | null }>(`/api/documents/${doc.id}/versions`);
+        if (selectedRef.current === doc.id) setVersions(hist.versions || []);
+      }
+      onToast('References inserted into the document', 'success');
+      refreshAll();
+    } catch (e) {
+      onToast(errorMessage(e), 'error');
+    } finally {
+      setBibInserting(false);
+    }
+  }
+
   async function saveCited(ref: string) {
     if (!doc) return;
     try {
@@ -228,6 +277,8 @@ export default function DocumentsView({ project, version, onToast }: Props) {
         setVersions(hist.versions || []);
         setViewing(null);
         setExportedPath('');
+        setBib(null);
+        setBibOpen(false);
       }
       refreshAll();
     } catch (e) {
@@ -306,6 +357,8 @@ export default function DocumentsView({ project, version, onToast }: Props) {
         setDoc(res.document);
         setEditing(false);
         setExportedPath('');
+        setBib(null);
+        setBibOpen(false);
         const hist = await api<{ versions: DocumentVersion[] | null }>(`/api/documents/${doc.id}/versions`);
         if (selectedRef.current === doc.id) setVersions(hist.versions || []);
       }
@@ -526,6 +579,17 @@ export default function DocumentsView({ project, version, onToast }: Props) {
                         {issues > 0 ? <AlertTriangle size={14} /> : <Quote size={14} />} Citations{issues > 0 ? ` (${issues})` : ''}
                       </button>
                     ) : null}
+                    {!viewing ? (
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => void toggleBibliography()}
+                        aria-expanded={bibOpen}
+                        disabled={bibLoading}
+                        title="Generate references for the papers this document cites"
+                      >
+                        {bibLoading ? <Loader2 size={14} className="spin" /> : <BookPlus size={14} />} Bibliography
+                      </button>
+                    ) : null}
                     <button className="btn btn-primary btn-sm" onClick={() => void exportDoc()} disabled={exporting} title="Write the Markdown file into <project>/rnd-docs/">
                       {exporting ? <Loader2 size={14} className="spin" /> : <FolderDown size={14} />} Export to project
                     </button>
@@ -569,6 +633,9 @@ export default function DocumentsView({ project, version, onToast }: Props) {
               </div>
             ) : null}
             {citationsOpen && hasCitations && citations && !viewing && !editing ? <CitationsPanel report={citations} onSave={saveCited} /> : null}
+            {bibOpen && bib && !viewing && !editing ? (
+              <BibliographyPanel bib={bib} inserting={bibInserting} onInsert={() => void insertBibliography()} />
+            ) : null}
             {exportedPath && !editing ? (
               <div className="export-note"><Check size={14} /> Exported to <span className="mono">{exportedPath}</span></div>
             ) : null}

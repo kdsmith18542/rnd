@@ -386,7 +386,7 @@ func TestProjectToolsAreReadOnlyAndConfined(t *testing.T) {
 			t.Errorf("toolbox must not contain coding tool %q", forbidden)
 		}
 	}
-	wantTools := []string{"research_search", "research_paper", "research_citations", "research_references", "research_recommend", "research_fulltext", "library_save", "library_list", "library_search", "library_note", "project_files", "project_read", "project_search", "project_repo", "project_issues", "project_pull_requests", "write_document", "read_document", "list_documents", "search_documents", "check_citations"}
+	wantTools := []string{"research_search", "research_paper", "research_citations", "research_references", "research_recommend", "research_fulltext", "library_save", "library_list", "library_search", "library_note", "project_files", "project_read", "project_search", "project_repo", "project_issues", "project_pull_requests", "write_document", "read_document", "list_documents", "search_documents", "check_citations", "document_bibliography"}
 	for _, name := range wantTools {
 		if tb.Get(name) == nil {
 			t.Errorf("missing expected tool %q", name)
@@ -1187,6 +1187,13 @@ func TestWriteDocumentReportsCitations(t *testing.T) {
 	out = run("write_document", map[string]any{"document_id": docID, "content": "(Vaswani et al., 2017, arXiv:1706.03762)"})
 	if got := out["citations"].(map[string]any); got["issues"] != 0.0 || got["summary"] != "1 paper: 1 in the library" {
 		t.Errorf("corrected document = %v", got)
+	}
+	bib := run("document_bibliography", map[string]any{"document_id": docID, "insert": true})
+	if bib["inserted"] != true || bib["count"] != 1.0 || !strings.Contains(fmt.Sprint(bib["markdown"]), "Ashish Vaswani (2017)") {
+		t.Errorf("document_bibliography = %v", bib)
+	}
+	if doc, err := env.store.GetDocument(docID); err != nil || !strings.Contains(doc.Content, "## References") {
+		t.Errorf("document after bibliography = %+v, %v", doc, err)
 	}
 	if hits := env.arxivHits.Load(); hits != 0 {
 		t.Errorf("the check made %d requests", hits)

@@ -53,6 +53,8 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/documents/{id}/export", a.handleExportDocument)
 	mux.HandleFunc("GET /api/documents/{id}/download", a.handleDownloadDocument)
 	mux.HandleFunc("GET /api/documents/{id}/citations", a.handleCheckCitations)
+	mux.HandleFunc("GET /api/documents/{id}/bibliography", a.handleGetBibliography)
+	mux.HandleFunc("POST /api/documents/{id}/bibliography", a.handleInsertBibliography)
 
 	mux.HandleFunc("GET /api/projects/{id}/sessions", a.handleListSessions)
 	mux.HandleFunc("POST /api/projects/{id}/sessions", a.handleCreateSession)

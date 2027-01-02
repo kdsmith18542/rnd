@@ -184,6 +184,24 @@ export interface CitationReport {
   summary: { papers: number; saved: number; not_saved: number; unknown: number; differs: number; unmatched: number };
 }
 
+export interface BibliographyEntry {
+  paper_id: string;
+  ref: string;
+  title: string;
+  authors?: string[];
+  year?: number;
+  venue?: string;
+  url?: string;
+  doi?: string;
+  arxiv_id?: string;
+  text: string;
+}
+
+export interface Bibliography {
+  entries: BibliographyEntry[];
+  unresolved?: string[];
+}
+
 export interface ModelInfo {
   ref: string;
   provider: string;

@@ -137,8 +137,8 @@ func TestServeProtocol(t *testing.T) {
 
 	// tools/list
 	tools, _ := resps[1].Result["tools"].([]any)
-	if len(tools) != 14 {
-		t.Fatalf("tools = %d, want 14", len(tools))
+	if len(tools) != 15 {
+		t.Fatalf("tools = %d, want 15", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tl := range tools {
@@ -148,7 +148,7 @@ func TestServeProtocol(t *testing.T) {
 			t.Errorf("tool %v has no inputSchema", m["name"])
 		}
 	}
-	for _, want := range []string{"search_papers", "get_paper", "get_citations", "get_references", "get_recommendations", "get_fulltext", "save_to_library", "list_library", "search_library", "add_library_note", "list_documents", "search_documents", "get_document", "check_citations"} {
+	for _, want := range []string{"search_papers", "get_paper", "get_citations", "get_references", "get_recommendations", "get_fulltext", "save_to_library", "list_library", "search_library", "add_library_note", "list_documents", "search_documents", "get_document", "check_citations", "generate_bibliography"} {
 		if !names[want] {
 			t.Errorf("missing tool %q", want)
 		}
@@ -608,5 +608,44 @@ func TestCheckCitations(t *testing.T) {
 	}
 	if out, err := srv.callTool(context.Background(), "check_citations", json.RawMessage(fmt.Sprintf(`{"document_id":%q}`, other.ID))); err == nil {
 		t.Errorf("checked a document of another project: %s", out)
+	}
+}
+
+func TestGenerateBibliography(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	paperID, err := st.SavePaper(&model.Paper{
+		Title: "Attention Is All You Need", ArxivID: "1706.03762", Year: 2017,
+		Authors: []model.Author{{Name: "Ashish Vaswani"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddToLibrary(srv.DefaultProject.ID, paperID, "used", ""); err != nil {
+		t.Fatal(err)
+	}
+	doc := &model.Document{
+		ProjectID: srv.DefaultProject.ID, Title: "Review",
+		Content: "We use attention (Vaswani et al., 2017, arXiv:1706.03762) and arXiv:2499.99999.",
+	}
+	other := &model.Document{ProjectID: "proj_other", Title: "Other", Content: "text"}
+	for _, d := range []*model.Document{doc, other} {
+		if err := st.SaveDocument(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := srv.callTool(context.Background(), "generate_bibliography", json.RawMessage(fmt.Sprintf(`{"document_id":%q}`, doc.ID)))
+	if err != nil || !strings.Contains(out, `"count":1`) || !strings.Contains(out, `"inserted":false`) ||
+		!strings.Contains(out, "Ashish Vaswani (2017)") || !strings.Contains(out, untrustedNotice) {
+		t.Fatalf("preview = %s, %v", out, err)
+	}
+	out, err = srv.callTool(context.Background(), "generate_bibliography", json.RawMessage(fmt.Sprintf(`{"document_id":%q,"insert":true}`, doc.ID)))
+	if err != nil || !strings.Contains(out, `"inserted":true`) {
+		t.Fatalf("insert = %s, %v", out, err)
+	}
+	if updated, err := st.GetDocument(doc.ID); err != nil || !strings.Contains(updated.Content, "## References") || !strings.Contains(updated.Content, "- Ashish Vaswani") {
+		t.Fatalf("document after insert = %+v, %v", updated, err)
+	}
+	if out, err := srv.callTool(context.Background(), "generate_bibliography", json.RawMessage(fmt.Sprintf(`{"document_id":%q}`, other.ID))); err == nil {
+		t.Errorf("generated for another project: %s", out)
 	}
 }

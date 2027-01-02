@@ -296,6 +296,61 @@ func newDocumentCmd() *cobra.Command {
 	checkCmd.Flags().BoolVar(&checkJSON, "json", false, "Output JSON")
 	cmd.AddCommand(checkCmd)
 
+	var bibJSON, bibInsert bool
+	bibCmd := &cobra.Command{
+		Use:   "bibliography <document-id>",
+		Short: "Generate a reference list for the papers a document cites (optionally insert it)",
+		Long: "Build a Markdown reference list from the papers a document cites by identifier, using only what rnd has\n" +
+			"stored. Add --insert to replace or append the document's References section; the previous text stays in\n" +
+			"the document's version history. Citations rnd cannot resolve are reported and left out.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withRuntime(func(rt *Runtime) error {
+				doc, err := rt.Store.GetDocument(args[0])
+				if err != nil {
+					return fmt.Errorf("document not found: %s", args[0])
+				}
+				bib, err := cite.BuildBibliography(rt.Store, doc)
+				if err != nil {
+					return err
+				}
+				if bibInsert {
+					if len(bib.Entries) == 0 {
+						return fmt.Errorf("no cited papers could be resolved for %s; nothing was inserted", doc.ID)
+					}
+					content := cite.InsertBibliography(doc.Content, bib)
+					if content != doc.Content {
+						doc.Content = content
+						if err := rt.Store.SaveDocument(doc); err != nil {
+							return err
+						}
+					}
+					fmt.Fprintf(cmd.OutOrStdout(), "Inserted %d reference(s) into %s\n  id: %s\n  bytes: %d\n", len(bib.Entries), doc.Title, doc.ID, len(doc.Content))
+					for _, u := range bib.Unresolved {
+						fmt.Fprintf(cmd.ErrOrStderr(), "Unresolved citation: %s\n", u)
+					}
+					noteCitations(cmd, rt, doc)
+					return nil
+				}
+				if bibJSON {
+					return printJSON(cmd.OutOrStdout(), map[string]any{"document_id": doc.ID, "bibliography": bib, "markdown": bib.Markdown()})
+				}
+				if len(bib.Entries) == 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "No cited papers could be resolved for %s.\n", doc.Title)
+				} else {
+					fmt.Fprintf(cmd.OutOrStdout(), "## References\n\n%s", bib.Markdown())
+				}
+				for _, u := range bib.Unresolved {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Unresolved citation: %s\n", u)
+				}
+				return nil
+			})
+		},
+	}
+	bibCmd.Flags().BoolVar(&bibJSON, "json", false, "Output JSON (entries, unresolved citations and Markdown)")
+	bibCmd.Flags().BoolVar(&bibInsert, "insert", false, "Insert or replace the document's References section (keeps the previous version)")
+	cmd.AddCommand(bibCmd)
+
 	var historyJSON bool
 	historyCmd := &cobra.Command{
 		Use:     "history <document-id>",

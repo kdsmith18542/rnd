@@ -470,6 +470,50 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			"document_id": doc.ID, "title": doc.Title, "kind": doc.Kind, "filename": doc.Filename,
 			"content": doc.Content, "bytes": len(doc.Content), "updated_at": doc.UpdatedAt,
 		})
+
+	case "generate_bibliography":
+		var a struct {
+			DocumentID string `json:"document_id"`
+			Insert     bool   `json:"insert"`
+			Project    string `json:"project"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return "", fmt.Errorf("invalid arguments: %v", err)
+		}
+		pr, err := s.projectFor(a.Project)
+		if err != nil {
+			return "", err
+		}
+		doc, err := s.Store.GetDocument(strings.TrimSpace(a.DocumentID))
+		if err != nil {
+			return "", fmt.Errorf("document not found: %s", a.DocumentID)
+		}
+		if doc.ProjectID != pr.ID {
+			return "", errors.New("document belongs to another project")
+		}
+		bib, err := cite.BuildBibliography(s.Store, doc)
+		if err != nil {
+			return "", err
+		}
+		inserted := false
+		if a.Insert {
+			if len(bib.Entries) == 0 {
+				return "", errors.New("no cited papers could be resolved; nothing was inserted")
+			}
+			content := cite.InsertBibliography(doc.Content, bib)
+			if content != doc.Content {
+				doc.Content = content
+				if err := s.Store.SaveDocument(doc); err != nil {
+					return "", err
+				}
+				inserted = true
+			}
+		}
+		return externalText(map[string]any{
+			"document_id": doc.ID, "title": doc.Title, "count": len(bib.Entries),
+			"entries": bib.Entries, "unresolved": bib.Unresolved, "markdown": bib.Markdown(),
+			"inserted": inserted, "bytes": len(doc.Content),
+		})
 	default:
 		return "", fmt.Errorf("unknown tool %q", name)
 	}

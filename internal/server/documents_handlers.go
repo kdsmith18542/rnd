@@ -103,6 +103,46 @@ func (a *App) handleCheckCitations(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"document_id": doc.ID, "citations": report})
 }
 
+func (a *App) handleGetBibliography(w http.ResponseWriter, r *http.Request) {
+	doc, err := a.Store.GetDocument(r.PathValue("id"))
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	bib, err := cite.BuildBibliography(a.Store, doc)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"document_id": doc.ID, "bibliography": bib, "markdown": bib.Markdown()})
+}
+
+func (a *App) handleInsertBibliography(w http.ResponseWriter, r *http.Request) {
+	doc, err := a.Store.GetDocument(r.PathValue("id"))
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	bib, err := cite.BuildBibliography(a.Store, doc)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(bib.Entries) == 0 {
+		writeErr(w, http.StatusBadRequest, "no cited papers could be resolved; nothing was inserted")
+		return
+	}
+	content := cite.InsertBibliography(doc.Content, bib)
+	if content != doc.Content {
+		doc.Content = content
+		if err := a.Store.SaveDocument(doc); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"document": doc, "bibliography": bib, "markdown": bib.Markdown()})
+}
+
 func (a *App) handleDeleteDocument(w http.ResponseWriter, r *http.Request) {
 	if err := a.Store.DeleteDocument(r.PathValue("id")); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

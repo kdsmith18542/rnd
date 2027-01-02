@@ -107,7 +107,8 @@ models exercise the research tools, library and document pipeline offline.
    notes, and writes documents.
 5. **Documents tab** — read, edit, download, copy or **Export to project** (writes
    `<project>/rnd-docs/<filename>.md`). **Citations** compares the papers a document
-   cites with your library ([citation check](docs/ANALYST.md#citation-check)).
+   cites with your library ([citation check](docs/ANALYST.md#citation-check)), and
+   **Bibliography** generates and inserts a reference list from those citations.
 
 ## Security and local-first design
 
@@ -171,9 +172,8 @@ Please report security issues privately — see [SECURITY.md](SECURITY.md).
 - GitHub integration is read-only: the analyst can inspect repository metadata,
   issues and pull requests via `GITHUB_TOKEN`/`GH_TOKEN` (or `gh auth`), and
   cite issue/PR links. Linking documents to issues/PRs is not implemented yet.
-- Possible later work: bibliography insertion into documents, Zotero import,
-  PDF annotation, checking claims against the papers they cite, multi-user/remote
-  mode.
+- Possible later work: Zotero import, PDF annotation, checking claims against the
+  papers they cite, multi-user/remote mode.
 
 ## Related projects
 

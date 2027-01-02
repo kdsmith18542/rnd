@@ -23,7 +23,7 @@ func (s *Server) tools() []toolDef {
 	return []toolDef{
 		{
 			Name:        "search_papers",
-			Description: "Search scholarly literature across Semantic Scholar (s2), OpenAlex and arXiv. Results are merged, de-duplicated and ranked. Returns paper IDs usable with the other tools.",
+			Description: "Search scholarly literature across Semantic Scholar (s2), OpenAlex, arXiv, Crossref, PubMed/Europe PMC (pubmed), DBLP and Hugging Face Papers. Results are merged, de-duplicated and ranked. Returns paper IDs usable with the other tools.",
 			InputSchema: schema(map[string]any{
 				"query":   map[string]any{"type": "string", "description": "Search query (topic, method or paper title)"},
 				"sources": map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"s2", "openalex", "arxiv", "crossref", "pubmed", "dblp", "huggingface"}}, "description": "Optional subset of sources (default all)"},
@@ -139,6 +139,15 @@ func (s *Server) tools() []toolDef {
 			Description: "Check the citations of an R&D document against the project's library: which cited papers are saved, which are not or are unknown to rnd, and where a title, author or year does not fit the identifier next to it. Uses only stored records and changes nothing.",
 			InputSchema: schema(map[string]any{
 				"document_id": map[string]any{"type": "string", "description": "Document ID from list_documents or search_documents"},
+				"project":     projectProp,
+			}, "document_id"),
+		},
+		{
+			Name:        "generate_bibliography",
+			Description: "Generate a Markdown reference list for the papers a document cites, using stored records only. Set insert=true to replace or append the document's References section (the previous version stays in history). Unresolved citations are reported and left out.",
+			InputSchema: schema(map[string]any{
+				"document_id": map[string]any{"type": "string", "description": "Document ID from list_documents or search_documents"},
+				"insert":      map[string]any{"type": "boolean", "description": "Insert the references into the document (default false: preview only)"},
 				"project":     projectProp,
 			}, "document_id"),
 		},
