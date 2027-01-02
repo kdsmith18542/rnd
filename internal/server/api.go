@@ -51,6 +51,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/projects/{id}/documents", a.handleListDocuments)
 	mux.HandleFunc("GET /api/documents/{id}", a.handleGetDocument)
+	mux.HandleFunc("PATCH /api/documents/{id}", a.handleUpdateDocument)
 	mux.HandleFunc("DELETE /api/documents/{id}", a.handleDeleteDocument)
 	mux.HandleFunc("GET /api/documents/{id}/versions", a.handleListDocumentVersions)
 	mux.HandleFunc("GET /api/documents/{id}/versions/{version}", a.handleGetDocumentVersion)
@@ -796,6 +797,47 @@ func (a *App) handleGetDocument(w http.ResponseWriter, r *http.Request) {
 	doc, err := a.Store.GetDocument(r.PathValue("id"))
 	if err != nil {
 		respondErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"document": doc})
+}
+
+func (a *App) handleUpdateDocument(w http.ResponseWriter, r *http.Request) {
+	doc, err := a.Store.GetDocument(r.PathValue("id"))
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	var body struct {
+		Title   *string `json:"title"`
+		Kind    *string `json:"kind"`
+		Content *string `json:"content"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.Title != nil {
+		title := strings.TrimSpace(*body.Title)
+		if title == "" {
+			writeErr(w, http.StatusBadRequest, "title must not be empty")
+			return
+		}
+		doc.Title = title
+	}
+	if body.Kind != nil {
+		kind, ok := store.ParseDocKind(*body.Kind)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, "invalid kind (valid: research_paper, design_doc, plan, literature_review, memo)")
+			return
+		}
+		doc.Kind = kind
+	}
+	if body.Content != nil {
+		doc.Content = *body.Content
+	}
+	if err := a.Store.SaveDocument(doc); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"document": doc})

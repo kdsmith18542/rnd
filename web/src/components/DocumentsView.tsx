@@ -9,9 +9,11 @@ import {
   FolderDown,
   History,
   Loader2,
+  Pencil,
   Quote,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
   Trash2,
   X,
@@ -29,6 +31,7 @@ interface Props {
 }
 
 const KINDS = ['all', 'research_paper', 'design_doc', 'plan', 'literature_review', 'memo'];
+const DOC_KINDS = KINDS.slice(1);
 
 export default function DocumentsView({ project, version, onToast }: Props) {
   const [docs, setDocs] = useState<DocumentSummary[]>([]);
@@ -54,6 +57,11 @@ export default function DocumentsView({ project, version, onToast }: Props) {
   const [restoring, setRestoring] = useState(false);
   const [citations, setCitations] = useState<CitationReport | null>(null);
   const [citationsOpen, setCitationsOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draftTitle, setDraftTitle] = useState('');
+  const [draftKind, setDraftKind] = useState('memo');
+  const [draftContent, setDraftContent] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const loadDocs = useCallback(async () => {
     setLoading(true);
@@ -107,6 +115,7 @@ export default function DocumentsView({ project, version, onToast }: Props) {
     setSelectedId('');
     setDoc(null);
     setExportedPath('');
+    setEditing(false);
     void loadDocs();
   }, [project.id, version, loadDocs]);
 
@@ -139,6 +148,7 @@ export default function DocumentsView({ project, version, onToast }: Props) {
     setViewing(null);
     setCitations(null);
     setCitationsOpen(false);
+    setEditing(false);
     if (!selectedId) {
       setDoc(null);
       setDocErr('');
@@ -259,6 +269,52 @@ export default function DocumentsView({ project, version, onToast }: Props) {
       window.setTimeout(() => setCopied(false), 1500);
     } catch {
       onToast('Could not copy to clipboard', 'error');
+    }
+  }
+
+  function startEdit() {
+    if (!doc) return;
+    setViewing(null);
+    setHistoryOpen(false);
+    setDraftTitle(doc.title);
+    setDraftKind(doc.kind);
+    setDraftContent(doc.content);
+    setEditing(true);
+  }
+
+  function cancelEdit() {
+    if (!doc) return;
+    const dirty = draftTitle.trim() !== doc.title || draftKind !== doc.kind || draftContent !== doc.content;
+    if (dirty && !confirm('Discard your unsaved changes?')) return;
+    setEditing(false);
+  }
+
+  async function saveEdit() {
+    if (!doc || saving) return;
+    const title = draftTitle.trim();
+    if (!title) {
+      onToast('A document needs a title', 'error');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await api<{ document: DocumentFull }>(`/api/documents/${doc.id}`, {
+        method: 'PATCH',
+        body: { title, kind: draftKind, content: draftContent },
+      });
+      if (selectedRef.current === doc.id) {
+        setDoc(res.document);
+        setEditing(false);
+        setExportedPath('');
+        const hist = await api<{ versions: DocumentVersion[] | null }>(`/api/documents/${doc.id}/versions`);
+        if (selectedRef.current === doc.id) setVersions(hist.versions || []);
+      }
+      onToast('Document saved', 'success');
+      refreshAll();
+    } catch (e) {
+      onToast(errorMessage(e), 'error');
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -408,44 +464,85 @@ export default function DocumentsView({ project, version, onToast }: Props) {
             <div className="doc-header">
               <div className="doc-header-main">
                 <div className="doc-header-badges">
-                  <span className={`kind-badge kind-${doc.kind}`}>{KIND_LABEL[doc.kind] || doc.kind}</span>
+                  {editing ? (
+                    <select
+                      className="input input-sm doc-kind-select"
+                      value={draftKind}
+                      onChange={(e) => setDraftKind(e.target.value)}
+                      aria-label="Document kind"
+                    >
+                      {DOC_KINDS.map((k) => (
+                        <option key={k} value={k}>{KIND_LABEL[k] || k}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className={`kind-badge kind-${doc.kind}`}>{KIND_LABEL[doc.kind] || doc.kind}</span>
+                  )}
                   <span className="mono faint small">{doc.filename}</span>
-                  <span className="faint small">{fmtBytes(doc.content.length)}</span>
-                  <span className="faint small">Updated {timeAgo(doc.updated_at)}</span>
+                  <span className="faint small">{fmtBytes(editing ? draftContent.length : doc.content.length)}</span>
+                  {editing ? (
+                    <span className="faint small">Editing</span>
+                  ) : (
+                    <span className="faint small">Updated {timeAgo(doc.updated_at)}</span>
+                  )}
                 </div>
-                <h1 className="doc-title">{viewing ? viewing.title : doc.title}</h1>
+                {editing ? (
+                  <input
+                    className="input doc-title-input"
+                    value={draftTitle}
+                    onChange={(e) => setDraftTitle(e.target.value)}
+                    aria-label="Document title"
+                    placeholder="Document title"
+                  />
+                ) : (
+                  <h1 className="doc-title">{viewing ? viewing.title : doc.title}</h1>
+                )}
               </div>
               <div className="doc-actions">
-                {versions.length > 0 ? (
-                  <button className="btn btn-sm" onClick={() => setHistoryOpen((v) => !v)} aria-expanded={historyOpen} title="Show earlier versions">
-                    <History size={14} /> History ({versions.length})
-                  </button>
-                ) : null}
-                {hasCitations && !viewing ? (
-                  <button
-                    className={`btn btn-sm ${issues > 0 ? 'btn-attention' : ''}`}
-                    onClick={toggleCitations}
-                    aria-expanded={citationsOpen}
-                    title={issues > 0 ? `${issues} citation${issues === 1 ? '' : 's'} need${issues === 1 ? 's' : ''} attention` : 'Show the citation check'}
-                  >
-                    {issues > 0 ? <AlertTriangle size={14} /> : <Quote size={14} />} Citations{issues > 0 ? ` (${issues})` : ''}
-                  </button>
-                ) : null}
-                <button className="btn btn-primary btn-sm" onClick={() => void exportDoc()} disabled={exporting} title="Write the Markdown file into <project>/rnd-docs/">
-                  {exporting ? <Loader2 size={14} className="spin" /> : <FolderDown size={14} />} Export to project
-                </button>
-                <a className="btn btn-sm" href={apiURL(`/api/documents/${doc.id}/download`)} title="Download the Markdown file">
-                  <Download size={14} /> Download
-                </a>
-                <button className="btn btn-sm" onClick={() => void copyMarkdown()} title="Copy Markdown">
-                  {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied' : 'Copy'}
-                </button>
-                <button className="icon-btn danger-text" onClick={() => void deleteDoc(doc)} title="Delete document">
-                  <Trash2 size={15} />
-                </button>
+                {editing ? (
+                  <>
+                    <button className="btn btn-sm" onClick={cancelEdit} disabled={saving}>Cancel</button>
+                    <button className="btn btn-primary btn-sm" onClick={() => void saveEdit()} disabled={saving} title="Save (Ctrl/⌘+S)">
+                      {saving ? <Loader2 size={14} className="spin" /> : <Save size={14} />} Save
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button className="btn btn-sm" onClick={startEdit} title="Edit title, kind and Markdown">
+                      <Pencil size={14} /> Edit
+                    </button>
+                    {versions.length > 0 ? (
+                      <button className="btn btn-sm" onClick={() => setHistoryOpen((v) => !v)} aria-expanded={historyOpen} title="Show earlier versions">
+                        <History size={14} /> History ({versions.length})
+                      </button>
+                    ) : null}
+                    {hasCitations && !viewing ? (
+                      <button
+                        className={`btn btn-sm ${issues > 0 ? 'btn-attention' : ''}`}
+                        onClick={toggleCitations}
+                        aria-expanded={citationsOpen}
+                        title={issues > 0 ? `${issues} citation${issues === 1 ? '' : 's'} need${issues === 1 ? 's' : ''} attention` : 'Show the citation check'}
+                      >
+                        {issues > 0 ? <AlertTriangle size={14} /> : <Quote size={14} />} Citations{issues > 0 ? ` (${issues})` : ''}
+                      </button>
+                    ) : null}
+                    <button className="btn btn-primary btn-sm" onClick={() => void exportDoc()} disabled={exporting} title="Write the Markdown file into <project>/rnd-docs/">
+                      {exporting ? <Loader2 size={14} className="spin" /> : <FolderDown size={14} />} Export to project
+                    </button>
+                    <a className="btn btn-sm" href={apiURL(`/api/documents/${doc.id}/download`)} title="Download the Markdown file">
+                      <Download size={14} /> Download
+                    </a>
+                    <button className="btn btn-sm" onClick={() => void copyMarkdown()} title="Copy Markdown">
+                      {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied' : 'Copy'}
+                    </button>
+                    <button className="icon-btn danger-text" onClick={() => void deleteDoc(doc)} title="Delete document">
+                      <Trash2 size={15} />
+                    </button>
+                  </>
+                )}
               </div>
             </div>
-            {historyOpen ? (
+            {historyOpen && !editing ? (
               <div className="doc-history">
                 <button className={`version-chip ${viewing ? '' : 'on'}`} onClick={() => setViewing(null)}>
                   Current <span className="faint">{timeAgo(doc.updated_at)}</span>
@@ -471,15 +568,36 @@ export default function DocumentsView({ project, version, onToast }: Props) {
                 </button>
               </div>
             ) : null}
-            {citationsOpen && hasCitations && citations && !viewing ? <CitationsPanel report={citations} onSave={saveCited} /> : null}
-            {exportedPath ? (
+            {citationsOpen && hasCitations && citations && !viewing && !editing ? <CitationsPanel report={citations} onSave={saveCited} /> : null}
+            {exportedPath && !editing ? (
               <div className="export-note"><Check size={14} /> Exported to <span className="mono">{exportedPath}</span></div>
             ) : null}
-            <div className="doc-scroll">
-              <article className="doc-article">
-                <Markdown text={viewing ? viewing.content || '' : doc.content} className="md-doc" />
-              </article>
-            </div>
+            {editing ? (
+              <div className="doc-scroll">
+                <div className="doc-editor-wrap">
+                  <textarea
+                    className="doc-editor"
+                    value={draftContent}
+                    onChange={(e) => setDraftContent(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                        e.preventDefault();
+                        void saveEdit();
+                      }
+                    }}
+                    aria-label="Document Markdown"
+                    spellCheck={false}
+                  />
+                  <div className="doc-editor-hint">Markdown · Ctrl/⌘+S to save · Saving keeps the previous version in History.</div>
+                </div>
+              </div>
+            ) : (
+              <div className="doc-scroll">
+                <article className="doc-article">
+                  <Markdown text={viewing ? viewing.content || '' : doc.content} className="md-doc" />
+                </article>
+              </div>
+            )}
           </>
         )}
       </section>

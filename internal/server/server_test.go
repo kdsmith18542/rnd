@@ -723,6 +723,68 @@ func TestDocumentVersionEndpoints(t *testing.T) {
 	}
 }
 
+func TestUpdateDocumentEndpoint(t *testing.T) {
+	s := newTestServer(t, false)
+	doc := &model.Document{ProjectID: s.createProject(), Title: "Draft", Kind: model.DocKindMemo, Content: "first"}
+	if err := s.st.SaveDocument(doc); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/documents/" + doc.ID
+
+	code, res := s.jsonReq(http.MethodPatch, base, map[string]any{
+		"title": "  Final title  ", "kind": "design_doc", "content": "second",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("patch: %d %v", code, res)
+	}
+	got := res["document"].(map[string]any)
+	if got["title"] != "Final title" || got["kind"] != model.DocKindDesign || got["content"] != "second" {
+		t.Fatalf("patched document = %v", got)
+	}
+	if got["filename"] != doc.Filename {
+		t.Fatalf("filename changed: %v -> %v", doc.Filename, got["filename"])
+	}
+	code, res = s.jsonReq(http.MethodGet, base+"/versions", nil)
+	if code != http.StatusOK || len(res["versions"].([]any)) != 1 {
+		t.Fatalf("versions after edit: %d %v", code, res)
+	}
+	code, res = s.jsonReq(http.MethodGet, base+"/versions/1", nil)
+	if code != http.StatusOK || res["version"].(map[string]any)["content"] != "first" {
+		t.Fatalf("archived version: %d %v", code, res)
+	}
+
+	// Only the fields sent are changed.
+	code, res = s.jsonReq(http.MethodPatch, base, map[string]any{"title": "Renamed"})
+	if code != http.StatusOK {
+		t.Fatalf("title-only patch: %d %v", code, res)
+	}
+	got = res["document"].(map[string]any)
+	if got["title"] != "Renamed" || got["kind"] != model.DocKindDesign || got["content"] != "second" {
+		t.Fatalf("title-only document = %v", got)
+	}
+
+	for name, body := range map[string]map[string]any{
+		"empty title":  {"title": "   "},
+		"invalid kind": {"kind": "bogus"},
+	} {
+		if code, _ := s.jsonReq(http.MethodPatch, base, body); code != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", name, code)
+		}
+	}
+	if code, _ := s.jsonReq(http.MethodPatch, "/api/documents/nope", map[string]any{"content": "x"}); code != http.StatusNotFound {
+		t.Errorf("missing document: %d, want 404", code)
+	}
+	// Failed patches leave the document unchanged.
+	code, res = s.jsonReq(http.MethodGet, base, nil)
+	if code != http.StatusOK {
+		t.Fatalf("get after rejected patches: %d %v", code, res)
+	}
+	got = res["document"].(map[string]any)
+	if got["title"] != "Renamed" || got["kind"] != model.DocKindDesign || got["content"] != "second" {
+		t.Fatalf("document changed by rejected patch: %v", got)
+	}
+}
+
 func FuzzOriginAllowed(f *testing.F) {
 	for _, seed := range [][2]string{
 		{"", "127.0.0.1:8765"},
