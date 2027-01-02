@@ -9,6 +9,7 @@ policy and coding guidelines.
 make build          # UI + release binary for the host OS -> bin/rnd
 make build-dev      # Go only (no embedded UI; serves a placeholder page)
 make test           # go test ./...
+make cover          # go test with coverage, then per-function summary (coverage.out)
 make vet            # go vet ./...
 make install        # build + install to ~/.local/bin/rnd
 ```

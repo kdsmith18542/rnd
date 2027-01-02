@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CI now runs Go tests with coverage, prints the total and keeps the coverage
+  profile as a downloadable artifact; `make cover` does the same locally.
+
 ### Added
 
 - PDF text extraction now has a built-in pure-Go fallback when `pdftotext`

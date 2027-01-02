@@ -4,7 +4,7 @@ VERSION ?= 0.4.0
 GOOS ?= $(shell go env GOOS)
 LDFLAGS := -s -w -X github.com/kdsmith18542/rnd/internal/version.Version=$(VERSION)
 
-.PHONY: build build-ui build-go build-dev test vet fmt clean install
+.PHONY: build build-ui build-go build-dev test cover vet fmt clean install
 
 ## build: production binary for the host OS with the web UI embedded (bin/rnd)
 build: build-ui build-go
@@ -24,6 +24,11 @@ build-dev:
 
 test:
 	go test ./...
+
+## cover: run tests with coverage and print the per-package and total summary
+cover:
+	go test -covermode=atomic -coverprofile=coverage.out ./...
+	go tool cover -func=coverage.out
 
 vet:
 	go vet ./...
