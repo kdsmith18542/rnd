@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- PDF text extraction now has a built-in pure-Go fallback when `pdftotext`
+  (poppler-utils) is not installed or fails on a file, so full-text extraction,
+  linked-folder PDF indexing and `rnd pdf --text` keep working out of the box.
+  `pdftotext` is still preferred when present.
 - Documents can be edited in the Documents tab: change the title, kind and Markdown,
   then save (or press Ctrl/⌘+S). Earlier versions stay in the history, and the
   citation check updates after saving.

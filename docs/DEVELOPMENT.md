@@ -13,8 +13,8 @@ make vet            # go vet ./...
 make install        # build + install to ~/.local/bin/rnd
 ```
 
-Requirements: Go 1.26+, Node.js 22+ with npm. Optional: `pdftotext`
-(poppler-utils), `rg` (ripgrep), `git`.
+Requirements: Go 1.26+, Node.js 22+ with npm. Optional: `pdftotext` (poppler-utils,
+better PDF layout; a built-in pure-Go reader is the fallback), `rg` (ripgrep), `git`.
 
 `make build` builds the production UI bundle into `internal/webui/dist/` and
 embeds it with the `release` build tag (`internal/webui/embed_release.go`). A

@@ -58,9 +58,10 @@ With the GitHub CLI you can also verify that the file was built by this reposito
 `rnd gui` opens the workbench in your browser. It also prints a link that signs in
 one other browser; a new link is printed after each use.
 
-Optional tools improve the experience: `pdftotext` (poppler-utils) for PDF full
-text, `rg` (ripgrep) for faster project search, and `git` for repository
-metadata. `rnd doctor` checks your setup.
+Optional tools improve the experience: `pdftotext` (poppler-utils) for better
+PDF full-text extraction (a built-in pure-Go reader is used when it is missing),
+`rg` (ripgrep) for faster project search, and `git` for repository metadata.
+`rnd doctor` checks your setup.
 
 To upgrade, run `rnd backup` first (available since v0.2.0), then replace the
 binary. Restart any coding agents that use `rnd mcp` so they pick up the new

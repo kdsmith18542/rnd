@@ -141,7 +141,7 @@ func runDoctor(rt *Runtime) []doctorCheck {
 		}
 		add("tool: "+name, "ok", role)
 	}
-	checkTool("pdftotext", "PDF full-text extraction available", "install poppler-utils (e.g. `sudo apt install poppler-utils`) to extract PDF full text", false)
+	checkTool("pdftotext", "PDF full-text extraction uses pdftotext (a built-in reader is the fallback)", "optional; the built-in PDF reader is used, and poppler-utils (e.g. `sudo apt install poppler-utils`) gives better layout and complex-PDF support", false)
 	checkTool("rg", "faster project search available", "optional; install ripgrep for faster project search (built-in fallback is used)", false)
 	checkTool("git", "repository metadata available", "optional; install git to record repository remotes", false)
 	opener := "xdg-open"
