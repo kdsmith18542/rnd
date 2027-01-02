@@ -5,6 +5,8 @@
 | **Semantic Scholar Graph API** | optional free key | search, paper details, citations (with contexts), references, recommendations, TLDRs. Without a key the shared unauthenticated pool frequently returns HTTP 429; a free key raises your limit to 1 request/second |
 | **OpenAlex** | optional free key, recommended | broad open metadata, abstract reconstruction, OA PDF links, citations/related works fallbacks. OpenAlex retired the `mailto` polite pool in February 2026; without a [free key](https://openalex.org/settings/api) only a small daily budget is available |
 | **arXiv** | none | freshest preprints, PDFs |
+| **Crossref** | none (set the contact email for the polite pool) | broad DOI metadata, authors, venue, citation counts and PDF links |
+| **PubMed / Europe PMC** | none | biomedical literature via Europe PMC, including PubMed IDs, abstracts, journal metadata and open-access PDF links |
 
 ## Search and caching behavior
 
@@ -28,6 +30,14 @@ with a fresh burst:
   it is rate-limited.
 - arXiv: one request per 3 s.
 - OpenAlex: 10 req/s.
+- Crossref: one request per 0.5 s (the contact email is sent as `mailto` for the polite pool).
+- PubMed/Europe PMC: one request per 0.25 s.
+
+All sources are queried by default. Use `--source` (`rnd search`) or the
+`sources` parameter (MCP, HTTP API, analyst) to pick a subset: `s2`, `openalex`,
+`arxiv`, `crossref`, `pubmed` (aliases `europepmc`, `europe-pmc` and `pmc` map to
+`pubmed`). `pubmed:` PMIDs also resolve through Europe PMC when OpenAlex and
+Semantic Scholar do not have the record.
 
 arXiv queries drop stopwords and fall back from a strict AND to an OR form when
 the strict query has no hits. When a Semantic Scholar key is configured it is

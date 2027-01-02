@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -97,7 +98,9 @@ func workJSON(id, title, arxiv, doi, pdf string, year, cited int, refs, related 
 
 type fakeBackends struct {
 	s2, oa, arxiv                *httptest.Server
+	crossref, pubmed             *httptest.Server
 	s2Count, oaCount, arxivCount atomic.Int64
+	crossrefCount, pubmedCount   atomic.Int64
 	s2Status                     atomic.Int64 // 0 => 200, otherwise forced HTTP status
 }
 
@@ -162,10 +165,22 @@ func newFakeBackends(t *testing.T) *fakeBackends {
 		w.Header().Set("Content-Type", "application/atom+xml")
 		fmt.Fprint(w, arxivFeedXML)
 	}))
+	fb.crossref = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fb.crossrefCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"status":"ok","message":{"items":[]}}`)
+	}))
+	fb.pubmed = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fb.pubmedCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"hitCount":0,"resultList":{"result":[]}}`)
+	}))
 	t.Cleanup(func() {
 		fb.s2.Close()
 		fb.oa.Close()
 		fb.arxiv.Close()
+		fb.crossref.Close()
+		fb.pubmed.Close()
 	})
 	return fb
 }
@@ -193,6 +208,8 @@ func newTestService(t *testing.T, fb *fakeBackends, s2Key string) (*Service, *st
 	svc.S2RecBaseURL = fb.s2.URL
 	svc.OpenAlexBaseURL = fb.oa.URL
 	svc.ArxivBaseURL = fb.arxiv.URL
+	svc.CrossrefBaseURL = fb.crossref.URL
+	svc.PubmedBaseURL = fb.pubmed.URL
 	svc.DisableRateLimit = true // fake backends need no pacing
 	return svc, st
 }
@@ -242,12 +259,15 @@ func TestSearchMergesSourcesAndCaches(t *testing.T) {
 	}
 	// Second identical call must be fully served from the SQLite cache.
 	s2n, oan, arxivn := fb.s2Count.Load(), fb.oaCount.Load(), fb.arxivCount.Load()
+	crn, pmn := fb.crossrefCount.Load(), fb.pubmedCount.Load()
 	if _, err := svc.Search(context.Background(), "shared topic", SearchOptions{Limit: 10}); err != nil {
 		t.Fatal(err)
 	}
-	if fb.s2Count.Load() != s2n || fb.oaCount.Load() != oan || fb.arxivCount.Load() != arxivn {
-		t.Fatalf("expected cache hit, requests changed: s2 %d->%d oa %d->%d arxiv %d->%d",
-			s2n, fb.s2Count.Load(), oan, fb.oaCount.Load(), arxivn, fb.arxivCount.Load())
+	if fb.s2Count.Load() != s2n || fb.oaCount.Load() != oan || fb.arxivCount.Load() != arxivn ||
+		fb.crossrefCount.Load() != crn || fb.pubmedCount.Load() != pmn {
+		t.Fatalf("expected cache hit, requests changed: s2 %d->%d oa %d->%d arxiv %d->%d crossref %d->%d pubmed %d->%d",
+			s2n, fb.s2Count.Load(), oan, fb.oaCount.Load(), arxivn, fb.arxivCount.Load(),
+			crn, fb.crossrefCount.Load(), pmn, fb.pubmedCount.Load())
 	}
 	// Fresh bypasses the cache.
 	if _, err := svc.Search(context.Background(), "shared topic", SearchOptions{Limit: 10, Fresh: true}); err != nil {
@@ -285,6 +305,133 @@ func TestSearchPartialFailure(t *testing.T) {
 	}
 	if _, err := svc.Search(context.Background(), "   ", SearchOptions{}); err == nil {
 		t.Fatal("expected empty query error")
+	}
+}
+
+func TestCrossrefSearch(t *testing.T) {
+	const body = `{"status":"ok","message":{"items":[
+	  {"DOI":"https://doi.org/10.1234/CR-1","title":["<i>Fast</i> Retrieval &amp; Memory"],
+	   "author":[{"given":"Ada","family":"Lovelace"},{"name":"Consortium"}],
+	   "published":{"date-parts":[[2024,5,2]]},
+	   "container-title":["Journal of Tests"],
+	   "abstract":"<jats:p>We <jats:italic>test</jats:italic> things.</jats:p>",
+	   "URL":"https://example.org/paper",
+	   "link":[{"URL":"https://example.org/paper.pdf","content-type":"application/pdf"}],
+	   "subject":["Computer Science"],"is-referenced-by-count":42,"reference-count":7},
+	  {"DOI":"10.1234/no-title","title":[""]}
+	]}}`
+	var hits atomic.Int64
+	var lastQuery atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		lastQuery.Store(r.URL.Query())
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+
+	svc, _ := newTestService(t, newFakeBackends(t), "")
+	svc.CrossrefBaseURL = srv.URL
+	res, err := svc.Search(context.Background(), "fast retrieval", SearchOptions{Sources: []string{"crossref"}, Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Papers) != 1 {
+		t.Fatalf("papers = %d: %+v", len(res.Papers), res.Papers)
+	}
+	p := res.Papers[0]
+	if p.Title != "Fast Retrieval & Memory" || p.DOI != "10.1234/cr-1" || p.ID != "doi:10.1234/cr-1" ||
+		p.Abstract != "We test things." || p.Venue != "Journal of Tests" || p.Year != 2024 || p.PubDate != "2024-05-02" ||
+		p.CitationCnt != 42 || p.RefCount != 7 || p.PDFURL != "https://example.org/paper.pdf" {
+		t.Fatalf("paper = %+v", p)
+	}
+	if len(p.Authors) != 2 || p.Authors[0].Name != "Ada Lovelace" || p.Authors[1].Name != "Consortium" {
+		t.Fatalf("authors = %+v", p.Authors)
+	}
+	if len(p.Fields) != 1 || p.Fields[0] != "Computer Science" || len(p.Sources) != 1 || p.Sources[0] != "crossref" {
+		t.Fatalf("fields/sources = %+v / %+v", p.Fields, p.Sources)
+	}
+	q := lastQuery.Load().(url.Values)
+	if q.Get("query") != "fast retrieval" || q.Get("rows") != "5" {
+		t.Fatalf("query params = %v", q)
+	}
+	// A second identical search is served from cache; --fresh hits the network again.
+	if _, err := svc.Search(context.Background(), "fast retrieval", SearchOptions{Sources: []string{"crossref"}, Limit: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("cached search hit crossref %d times", hits.Load())
+	}
+	if _, err := svc.Search(context.Background(), "fast retrieval", SearchOptions{Sources: []string{"crossref"}, Limit: 5, Fresh: true}); err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("fresh search hits = %d", hits.Load())
+	}
+}
+
+func TestPubmedSearchAndLookup(t *testing.T) {
+	const body = `{"hitCount":2,"resultList":{"result":[
+	  {"id":"111","source":"MED","pmid":"12345678","pmcid":"PMC123",
+	   "doi":"10.1000/PM-1","title":"Clinical <i>Evidence</i>",
+	   "authorString":"Smith J, Doe A.","pubYear":"2023","firstPublicationDate":"2023-04-05",
+	   "abstractText":"<h4>Background</h4><p>Useful &amp; safe.</p>",
+	   "citedByCount":9,"isOpenAccess":"Y",
+	   "authorList":{"author":[{"fullName":"Jane Smith"},{"firstName":"Ann","lastName":"Doe"}]},
+	   "journalInfo":{"journal":{"title":"Test Journal"},"yearOfPublication":2023},
+	   "fullTextUrlList":{"fullTextUrl":[{"availability":"Open access","documentStyle":"pdf","url":"https://europepmc.org/pdf/123.pdf"}]},
+	   "keywordList":{"keyword":["medicine","testing"]}},
+	  {"id":"222","source":"MED","authorString":"No Title","pubYear":"2022"}
+	]}}`
+	var hits atomic.Int64
+	var lastQuery atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		lastQuery.Store(r.URL.Query())
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+
+	svc, _ := newTestService(t, newFakeBackends(t), "")
+	svc.PubmedBaseURL = srv.URL
+	res, err := svc.Search(context.Background(), "clinical evidence", SearchOptions{Sources: []string{"pubmed"}, Limit: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Papers) != 1 {
+		t.Fatalf("papers = %d: %+v", len(res.Papers), res.Papers)
+	}
+	p := res.Papers[0]
+	if p.Title != "Clinical Evidence" || p.DOI != "10.1000/pm-1" || p.PubMedID != "12345678" ||
+		p.ID != "doi:10.1000/pm-1" || p.Abstract != "Background Useful & safe." ||
+		p.Venue != "Test Journal" || p.Year != 2023 || p.PubDate != "2023-04-05" ||
+		p.CitationCnt != 9 || p.URL != "https://pubmed.ncbi.nlm.nih.gov/12345678/" ||
+		p.PDFURL != "https://europepmc.org/pdf/123.pdf" {
+		t.Fatalf("paper = %+v", p)
+	}
+	if len(p.Authors) != 2 || p.Authors[0].Name != "Jane Smith" || p.Authors[1].Name != "Ann Doe" {
+		t.Fatalf("authors = %+v", p.Authors)
+	}
+	if len(p.Fields) != 2 || p.Fields[0] != "medicine" || len(p.Sources) != 1 || p.Sources[0] != "pubmed" {
+		t.Fatalf("fields/sources = %+v / %+v", p.Fields, p.Sources)
+	}
+	q := lastQuery.Load().(url.Values)
+	if q.Get("query") != "clinical evidence" || q.Get("pageSize") != "4" || q.Get("resultType") != "core" || q.Get("format") != "json" {
+		t.Fatalf("query params = %v", q)
+	}
+
+	// A PMID can be fetched directly, using the same Europe PMC source.
+	got, err := svc.pubmedLookup(context.Background(), "12345678", true)
+	if err != nil || got.PubMedID != "12345678" || got.Title != "Clinical Evidence" {
+		t.Fatalf("lookup = %+v, %v", got, err)
+	}
+	q = lastQuery.Load().(url.Values)
+	if q.Get("query") != "EXT_ID:12345678 AND SRC:MED" {
+		t.Fatalf("lookup query = %q", q.Get("query"))
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("hits = %d, want 2 (search, lookup)", hits.Load())
 	}
 }
 
@@ -446,8 +593,12 @@ func TestNormalizeSources(t *testing.T) {
 		t.Fatalf("NormalizeSources = %v, %v", got, err)
 	}
 	def, err := NormalizeSources(nil)
-	if err != nil || strings.Join(def, ",") != "s2,openalex,arxiv" {
+	if err != nil || strings.Join(def, ",") != "s2,openalex,arxiv,crossref,pubmed" {
 		t.Fatalf("default sources = %v, %v", def, err)
+	}
+	aliases, err := NormalizeSources([]string{"europepmc, Europe-PMC", "pmc", "crossref"})
+	if err != nil || strings.Join(aliases, ",") != "pubmed,crossref" {
+		t.Fatalf("aliases = %v, %v", aliases, err)
 	}
 	if _, err := NormalizeSources([]string{"bogus"}); err == nil {
 		t.Fatal("expected error for unknown source")

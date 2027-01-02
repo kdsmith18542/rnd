@@ -192,7 +192,7 @@ func (tb *Toolbox) researchSearchTool() *Tool {
 			"type":"object",
 			"properties":{
 				"query":{"type":"string","description":"Search query (topic, method or paper title)"},
-				"sources":{"type":"array","items":{"type":"string","enum":["s2","openalex","arxiv"]},"description":"Optional subset of sources (default: all)"},
+				"sources":{"type":"array","items":{"type":"string","enum":["s2","openalex","arxiv","crossref","pubmed"]},"description":"Optional subset of sources (default: all)"},
 				"limit":{"type":"integer","minimum":1,"maximum":20,"description":"Number of merged results (default 8)"}
 			},
 			"required":["query"],

@@ -1,5 +1,6 @@
 // Package research implements free scholarly sources (Semantic Scholar,
-// OpenAlex, arXiv) behind a normalised, cached and rate-limited service.
+// OpenAlex, arXiv, Crossref, PubMed/Europe PMC, DBLP and Hugging Face) behind
+// a normalised, cached and rate-limited service.
 package research
 
 import (
@@ -27,6 +28,8 @@ const (
 	DefaultOpenAlexBaseURL = "https://api.openalex.org"
 	DefaultArxivBaseURL    = "https://export.arxiv.org/api"
 	DefaultArxivPDFBaseURL = "https://arxiv.org/pdf"
+	DefaultCrossrefBaseURL = "https://api.crossref.org"
+	DefaultPubmedBaseURL   = "https://www.ebi.ac.uk/europepmc/webservices/rest"
 )
 
 var userAgent = "rnd/" + version.Version + " (research workbench; https://github.com/kdsmith18542/rnd)"
@@ -37,7 +40,7 @@ var (
 )
 
 // AllSources is the default source order.
-var AllSources = []string{"s2", "openalex", "arxiv"}
+var AllSources = []string{"s2", "openalex", "arxiv", "crossref", "pubmed"}
 
 // Service is the shared research layer used by the CLI, MCP server, GUI API
 // and the built-in agent.
@@ -51,6 +54,8 @@ type Service struct {
 	OpenAlexBaseURL string
 	ArxivBaseURL    string
 	ArxivPDFBaseURL string
+	CrossrefBaseURL string
+	PubmedBaseURL   string
 
 	client  *http.Client
 	dl      *http.Client
@@ -69,6 +74,8 @@ func New(cfg *config.Manager, st *store.Store) *Service {
 		OpenAlexBaseURL: DefaultOpenAlexBaseURL,
 		ArxivBaseURL:    DefaultArxivBaseURL,
 		ArxivPDFBaseURL: DefaultArxivPDFBaseURL,
+		CrossrefBaseURL: DefaultCrossrefBaseURL,
+		PubmedBaseURL:   DefaultPubmedBaseURL,
 		client:          &http.Client{Timeout: 45 * time.Second},
 		dl:              newPDFClient(isPublicAddr),
 		sleepFn:         sleepCtx,
@@ -113,6 +120,10 @@ func (s *Service) waitLimit(ctx context.Context, source string) error {
 		key, interval = "arxiv", 3*time.Second
 	case "openalex":
 		key, interval = "openalex", 100*time.Millisecond
+	case "crossref":
+		key, interval = "crossref", 500*time.Millisecond
+	case "pubmed":
+		key, interval = "pubmed", 250*time.Millisecond
 	default:
 		return nil
 	}
@@ -141,6 +152,12 @@ func (e *HTTPError) Error() string {
 	}
 	if e.Source == "arxiv" && e.StatusCode == 429 {
 		return "arxiv rate limited (HTTP 429): arXiv is refusing requests from this address for now. Wait a few minutes, or search other sources"
+	}
+	if e.Source == "crossref" && e.StatusCode == 429 {
+		return "crossref rate limited (HTTP 429): wait a moment, or search other sources"
+	}
+	if e.Source == "pubmed" && e.StatusCode == 429 {
+		return "pubmed (Europe PMC) rate limited (HTTP 429): wait a moment, or search other sources"
 	}
 	msg := extractErrorMessage(e.Body)
 	base := fmt.Sprintf("%s: HTTP %d", e.Source, e.StatusCode)

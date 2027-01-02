@@ -12,6 +12,8 @@ var sourceWeights = map[string]float64{
 	"s2":       1.0,
 	"openalex": 0.8,
 	"arxiv":    0.7,
+	"pubmed":   0.75,
+	"crossref": 0.65,
 }
 
 type mergedEntry struct {
