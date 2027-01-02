@@ -9,7 +9,7 @@ and model you pick. Its system prompt and tool set are deliberately scoped to
 | Scholarly research | `research_search`, `research_paper`, `research_citations`, `research_references`, `research_recommend`, `research_fulltext` |
 | Compounding memory | `library_save`, `library_list`, `library_search`, `library_note` (persistent per-project papers, statuses, tags, notes; SQLite FTS5 full-text search) |
 | Read-only project context | `project_files`, `project_read`, `project_search` (confined to the project root; heavy/build dirs skipped; [private files](#private-files) refused), plus GitHub context tools `project_repo`, `project_issues`, `project_pull_requests` |
-| Deliverables | `write_document`, `read_document`, `list_documents`, `search_documents`, `check_citations` — Markdown documents of kind `research_paper`, `design_doc`, `plan`, `literature_review`, `memo` |
+| Deliverables | `write_document`, `read_document`, `list_documents`, `search_documents`, `check_citations`, `document_bibliography` — Markdown documents of kind `research_paper`, `design_doc`, `plan`, `literature_review`, `memo` |
 
 There are **no shell or code-editing tools**.
 
@@ -75,6 +75,13 @@ restore from the Documents tab or with `rnd doc history`; deleting a document
 deletes its history. You can edit a document's title, kind and Markdown directly
 in the Documents tab (**Edit**, then **Save** or Ctrl/⌘+S); the analyst can also
 revise it with `write_document`, and the CLI with `rnd doc update`.
+
+The **Bibliography** button in the Documents tab (also `rnd doc bibliography`,
+`POST /api/documents/{id}/bibliography`, MCP `generate_bibliography` and analyst
+`document_bibliography`) builds a reference list from the papers the document cites
+by identifier and can insert or replace its References section. It uses stored
+records only; citations rnd cannot resolve are reported and left out, and the
+previous document version is kept in history.
 
 The project's `README`, `AGENTS.md`, library and documents are part of every
 session, so research compounds over time. SQLite FTS5 indexes:

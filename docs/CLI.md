@@ -18,6 +18,7 @@ rnd doc list [-p <project>] [--kind K] [--json]
 rnd doc search <query...> [-p <project>] [--kind K] [--limit 10] [--json]
 rnd doc show <document-id> [--version N] [--json]  # print Markdown to stdout (alias: read, cat)
 rnd doc check <document-id> [--json]              # compare its citations with the library
+rnd doc bibliography <document-id> [--insert] [--json]  # generate references; --insert updates the References section
 rnd doc history <document-id> [--json]            # earlier versions, kept on every revision
 rnd doc restore <document-id> <version>           # make one current again (undoable)
 rnd doc import brief.md --kind literature_review [--title T] [-p <project>]
@@ -68,6 +69,18 @@ offline. To look up an identifier that rnd does not know, use `rnd paper <id>`, 
 `rnd library add <id>` to save the paper as well. `rnd doc import` and `rnd doc update`
 print a note when something needs attention. See
 [what is checked](ANALYST.md#citation-check).
+
+## Bibliographies
+
+`rnd doc bibliography <document-id>` builds a Markdown reference list from the papers
+a document cites by identifier, using only what rnd has stored (saved papers and
+known records). Add `--insert` to replace an existing References/Bibliography
+section or append one; the previous document text stays in the version history.
+Citations that rnd cannot resolve are reported and left out. `--json` returns the
+entries, unresolved citations and Markdown. The same generation and insertion is
+available in the Documents tab (**Bibliography**), the HTTP API
+(`GET`/`POST /api/documents/{id}/bibliography`), the MCP tool
+`generate_bibliography` and the analyst tool `document_bibliography`.
 
 ## Exporting documents
 

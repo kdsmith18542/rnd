@@ -68,6 +68,7 @@ func NewToolbox(st *store.Store, rs *research.Service) *Toolbox {
 		tb.listDocumentsTool(),
 		tb.searchDocumentsTool(),
 		tb.checkCitationsTool(),
+		tb.documentBibliographyTool(),
 	} {
 		tb.add(t)
 	}
@@ -154,6 +155,8 @@ func summarizeToolCall(name string, args any) string {
 		return fmt.Sprintf("Search documents: %s", get("query"))
 	case "check_citations":
 		return "Check citations"
+	case "document_bibliography":
+		return "Generate bibliography"
 	case "project_read":
 		return fmt.Sprintf("Read %s", get("path"))
 	case "project_search":

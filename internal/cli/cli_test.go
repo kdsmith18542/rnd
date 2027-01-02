@@ -470,6 +470,86 @@ func TestDocHistoryAndRestore(t *testing.T) {
 	}
 }
 
+func TestDocBibliography(t *testing.T) {
+	setupCLIEnv(t)
+	work := t.TempDir()
+	t.Chdir(work)
+	projectDir := filepath.Join(work, "proj")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "README.md"), []byte("# Demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := runCLI(t, "project", "add", projectDir, "--name", "Demo"); err != nil {
+		t.Fatalf("project add: %v (%s)", err, out)
+	}
+	cfg, err := config.LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects, err := st.ListProjects()
+	if err != nil || len(projects) != 1 {
+		t.Fatalf("projects = %v, %v", projects, err)
+	}
+	pr := projects[0]
+	p, err := st.SavePaper(&model.Paper{
+		Title: "Attention Is All You Need", ArxivID: "1706.03762", Year: 2017,
+		Authors: []model.Author{{Name: "Ashish Vaswani"}}, Venue: "NeurIPS",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddToLibrary(pr.ID, p, "used", ""); err != nil {
+		t.Fatal(err)
+	}
+	original := "# Review\n\nWe use attention (Vaswani et al., 2017, arXiv:1706.03762) and mystery (arXiv:2499.99999).\n"
+	doc := &model.Document{ProjectID: pr.ID, Title: "Review", Kind: model.DocKindReview, Content: original}
+	if err := st.SaveDocument(doc); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	out, errOut, err := runCLI(t, "doc", "bibliography", doc.ID)
+	if err != nil || !strings.Contains(out, "## References") || !strings.Contains(out, "Ashish Vaswani (2017). Attention Is All You Need. NeurIPS.") {
+		t.Fatalf("bibliography = %q, %v", out, err)
+	}
+	if !strings.Contains(errOut, "arxiv:2499.99999") {
+		t.Errorf("unresolved note = %q", errOut)
+	}
+	out, _, err = runCLI(t, "doc", "bibliography", doc.ID, "--json")
+	if err != nil || !strings.Contains(out, `"entries"`) || !strings.Contains(out, `"unresolved"`) {
+		t.Fatalf("bibliography --json = %q, %v", out, err)
+	}
+	if out, _, err = runCLI(t, "doc", "bibliography", doc.ID, "--insert"); err != nil || !strings.Contains(out, "Inserted 1 reference") {
+		t.Fatalf("bibliography --insert = %q, %v", out, err)
+	}
+	if out, _, err := runCLI(t, "doc", "show", doc.ID); err != nil || !strings.Contains(out, "## References") || !strings.Contains(out, "- Ashish Vaswani") {
+		t.Fatalf("inserted doc = %q, %v", out, err)
+	}
+	if out, _, err := runCLI(t, "doc", "show", doc.ID, "--version", "1"); err != nil || out != original {
+		t.Fatalf("previous version = %q, %v", out, err)
+	}
+
+	// A document with no resolvable citations cannot insert anything.
+	empty := &model.Document{ProjectID: pr.ID, Title: "Empty", Content: "No citations here."}
+	st2, err := store.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.SaveDocument(empty); err != nil {
+		t.Fatal(err)
+	}
+	st2.Close()
+	if _, _, err := runCLI(t, "doc", "bibliography", empty.ID, "--insert"); err == nil || !strings.Contains(err.Error(), "nothing was inserted") {
+		t.Fatalf("empty insert err = %v", err)
+	}
+}
+
 func TestDocUpdateKeepsHistory(t *testing.T) {
 	setupCLIEnv(t)
 	t.Chdir(t.TempDir())

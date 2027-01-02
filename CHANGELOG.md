@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Documents can get a generated reference list from the papers they cite by
+  identifier: `rnd doc bibliography <id>` (`--insert` to update the References
+  section), **Bibliography** in the Documents tab, `GET`/`POST
+  /api/documents/{id}/bibliography`, MCP `generate_bibliography` and the analyst
+  tool `document_bibliography`. It uses stored records only, reports unresolved
+  citations and keeps the previous version in history when inserting.
 - Optional OS keychain storage for provider API keys: `rnd config set
   use_keychain true` migrates existing keys out of `config.json` into Secret
   Service (`secret-tool`, Linux) or Keychain (`security`, macOS), keeps new keys

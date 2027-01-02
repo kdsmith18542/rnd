@@ -786,6 +786,56 @@ func TestUpdateDocumentEndpoint(t *testing.T) {
 	}
 }
 
+func TestBibliographyEndpoints(t *testing.T) {
+	s := newTestServer(t, false)
+	pid := s.createProject()
+	paper, err := s.st.SavePaper(&model.Paper{
+		Title: "Attention Is All You Need", ArxivID: "1706.03762", Year: 2017,
+		Authors: []model.Author{{Name: "Ashish Vaswani"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.st.AddToLibrary(pid, paper, "used", ""); err != nil {
+		t.Fatal(err)
+	}
+	doc := &model.Document{ProjectID: pid, Title: "Review", Content: "# Review\n\n(Vaswani et al., 2017, arXiv:1706.03762) and arXiv:2499.99999"}
+	if err := s.st.SaveDocument(doc); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/documents/" + doc.ID + "/bibliography"
+	code, res := s.jsonReq(http.MethodGet, base, nil)
+	if code != http.StatusOK {
+		t.Fatalf("preview: %d %v", code, res)
+	}
+	bib := res["bibliography"].(map[string]any)
+	if len(bib["entries"].([]any)) != 1 || len(bib["unresolved"].([]any)) != 1 || !strings.Contains(res["markdown"].(string), "Ashish Vaswani (2017)") {
+		t.Fatalf("preview = %v", res)
+	}
+	code, res = s.jsonReq(http.MethodPost, base, nil)
+	if code != http.StatusOK {
+		t.Fatalf("insert: %d %v", code, res)
+	}
+	got := res["document"].(map[string]any)
+	if !strings.Contains(got["content"].(string), "## References") || !strings.Contains(got["content"].(string), "- Ashish Vaswani") {
+		t.Fatalf("inserted document = %v", got)
+	}
+	code, res = s.jsonReq(http.MethodGet, "/api/documents/"+doc.ID+"/versions", nil)
+	if code != http.StatusOK || len(res["versions"].([]any)) != 1 {
+		t.Fatalf("versions after insert: %d %v", code, res)
+	}
+	empty := &model.Document{ProjectID: pid, Title: "Empty", Content: "No citations."}
+	if err := s.st.SaveDocument(empty); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := s.jsonReq(http.MethodPost, "/api/documents/"+empty.ID+"/bibliography", nil); code != http.StatusBadRequest {
+		t.Errorf("empty insert: %d, want 400", code)
+	}
+	if code, _ := s.jsonReq(http.MethodGet, "/api/documents/nope/bibliography", nil); code != http.StatusNotFound {
+		t.Errorf("missing document: %d, want 404", code)
+	}
+}
+
 func FuzzOriginAllowed(f *testing.F) {
 	for _, seed := range [][2]string{
 		{"", "127.0.0.1:8765"},

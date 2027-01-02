@@ -203,4 +203,60 @@ func (tb *Toolbox) checkCitationsTool() *Tool {
 	}
 }
 
+func (tb *Toolbox) documentBibliographyTool() *Tool {
+	return &Tool{
+		Name:        "document_bibliography",
+		Description: "Generate a reference list from the papers a saved document cites by identifier, using stored records only, and optionally insert it as the document's References section. Use insert=true to append or refresh the References section; unresolved citations are reported and left out.",
+		Parameters: mustSchema(`{
+			"type":"object",
+			"properties":{
+				"document_id":{"type":"string","description":"Document ID"},
+				"insert":{"type":"boolean","description":"Insert/replace the References section in the document (default false: preview only)"}
+			},
+			"required":["document_id"],
+			"additionalProperties":false
+		}`),
+		Run: func(tc *ToolContext, args json.RawMessage) (*ToolResult, error) {
+			var a struct {
+				DocumentID string `json:"document_id"`
+				Insert     bool   `json:"insert"`
+			}
+			if err := unmarshalArgs(args, &a); err != nil {
+				return nil, err
+			}
+			doc, err := tb.Store.GetDocument(strings.TrimSpace(a.DocumentID))
+			if err != nil {
+				return nil, fmt.Errorf("document not found: %s", a.DocumentID)
+			}
+			if doc.ProjectID != tc.Project.ID {
+				return nil, errors.New("document belongs to another project")
+			}
+			bib, err := cite.BuildBibliography(tb.Store, doc)
+			if err != nil {
+				return nil, err
+			}
+			inserted := false
+			if a.Insert {
+				if len(bib.Entries) == 0 {
+					return nil, errors.New("no cited papers could be resolved; nothing was inserted")
+				}
+				content := cite.InsertBibliography(doc.Content, bib)
+				if content != doc.Content {
+					doc.Content = content
+					if err := tb.Store.SaveDocument(doc); err != nil {
+						return nil, err
+					}
+					inserted = true
+				}
+			}
+			out := map[string]any{
+				"document_id": doc.ID, "title": doc.Title, "count": len(bib.Entries),
+				"entries": bib.Entries, "unresolved": bib.Unresolved, "markdown": bib.Markdown(),
+				"inserted": inserted, "bytes": len(doc.Content),
+			}
+			return &ToolResult{Output: jsonOut(out), Metadata: map[string]any{"document_id": doc.ID, "count": len(bib.Entries), "inserted": inserted}}, nil
+		},
+	}
+}
+
 // summarizeToolCall makes a short human-readable label for a tool invocation.
