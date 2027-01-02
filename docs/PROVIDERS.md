@@ -15,6 +15,20 @@ Keys are stored in `~/.config/rnd/config.json` with mode `0600`, or supplied
 through environment variables (which override the file without being written to
 it). The HTTP API never returns raw keys — only `*_set` flags and masked hints.
 
+To keep provider keys out of `config.json`, opt in to the OS keychain:
+
+```bash
+rnd config set use_keychain true
+```
+
+This stores the five provider keys (Semantic Scholar, OpenAlex, OpenCode Go,
+OpenRouter, MiMo) in the Secret Service via `secret-tool` on Linux or the
+Keychain via the `security` tool on macOS. Existing keys in `config.json` are
+moved into the keychain when you enable it, and move back to the file when you
+disable it (`rnd config set use_keychain false`). Environment variables still
+override keychain values. `rnd doctor` reports whether the enabled keychain is
+available.
+
 A saved key is only sent to the address it was saved for. To change a base URL in
 Settings, enter the key again; switching between the MiMo clusters does not
 need this. `rnd config set` changes a base URL without asking. A key from an

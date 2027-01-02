@@ -36,6 +36,7 @@ type Config struct {
 	DefaultProjectID  string              `json:"default_project_id,omitempty"`
 	MaxSteps          int                 `json:"max_steps,omitempty"`
 	EnableMock        bool                `json:"enable_mock,omitempty"`
+	UseKeychain       bool                `json:"use_keychain,omitempty"`
 }
 
 func (c *Config) applyDefaults() {
@@ -131,12 +132,14 @@ func homeDir() string {
 // Manager loads, saves and hands out snapshots of configuration.
 // Environment overrides are never written back to the config file.
 type Manager struct {
-	mu      sync.RWMutex
-	fileCfg Config
-	eff     Config
-	cfgPath string
-	dataDir string
-	dbPath  string
+	mu       sync.RWMutex
+	fileCfg  Config
+	secrets  Config // provider keys loaded from the OS keychain
+	eff      Config
+	cfgPath  string
+	dataDir  string
+	dbPath   string
+	keychain keychainStore
 }
 
 func LoadManager() (*Manager, error) {
@@ -150,10 +153,15 @@ func LoadManager() (*Manager, error) {
 	if v := strings.TrimSpace(os.Getenv("RND_DB")); v != "" {
 		dbPath = v
 	}
-	m := &Manager{cfgPath: cfgPath, dataDir: dataDir, dbPath: dbPath}
+	m := &Manager{cfgPath: cfgPath, dataDir: dataDir, dbPath: dbPath, keychain: newKeychainStore()}
 	var err error
 	if m.fileCfg, err = readFile(cfgPath); err != nil {
 		return nil, err
+	}
+	if m.fileCfg.UseKeychain {
+		if m.secrets, err = m.loadKeychainSecrets(); err != nil {
+			return nil, err
+		}
 	}
 	m.recompute()
 	return m, nil
@@ -177,6 +185,12 @@ func readFile(path string) (Config, error) {
 
 func (m *Manager) recompute() {
 	eff := m.fileCfg.clone()
+	if eff.UseKeychain {
+		// With keychain storage enabled, provider keys come from the OS
+		// keychain, never from config.json.
+		clearSecretFields(&eff)
+		overlaySecretFields(&eff, &m.secrets)
+	}
 	applyEnv(&eff)
 	eff.applyDefaults()
 	m.eff = eff
@@ -199,14 +213,44 @@ func (m *Manager) Update(fn func(*Config) error) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	wasKeychain := next.UseKeychain
+	var loaded Config
+	if wasKeychain {
+		if loaded, err = m.loadKeychainSecrets(); err != nil {
+			return Config{}, err
+		}
+		// The callback sees the current provider keys, wherever they live.
+		clearSecretFields(&next)
+		overlaySecretFields(&next, &loaded)
+	}
 	if err := fn(&next); err != nil {
 		return Config{}, err
 	}
 	next.applyDefaults()
+	var newSecrets Config
+	if next.UseKeychain {
+		before := loaded
+		if !wasKeychain {
+			// Enabling keychain storage migrates keys from config.json.
+			before = Config{}
+		}
+		if err := m.applyKeychainChanges(&before, &next); err != nil {
+			return Config{}, err
+		}
+		newSecrets = next
+		clearSecretFields(&next)
+	}
 	if err := writePrivateJSON(m.cfgPath, &next); err != nil {
 		return Config{}, err
 	}
+	if wasKeychain && !next.UseKeychain {
+		// Keys moved back into config.json; remove the keychain copies.
+		for _, key := range secretKeyOrder {
+			_ = m.keychain.Delete(key)
+		}
+	}
 	m.fileCfg = next
+	m.secrets = newSecrets
 	m.recompute()
 	return m.eff.clone(), nil
 }
@@ -268,6 +312,7 @@ var ValidConfigKeys = []string{
 	"default_project_id",
 	"max_steps",
 	"enable_mock",
+	"use_keychain",
 }
 
 var secretKeys = map[string]bool{
@@ -318,6 +363,15 @@ func SetKey(c *Config, key, value string) error {
 		c.MaxSteps = n
 	case "enable_mock":
 		c.EnableMock = value == "1" || strings.EqualFold(value, "true") || strings.EqualFold(value, "yes")
+	case "use_keychain":
+		switch strings.ToLower(value) {
+		case "1", "true", "yes", "on":
+			c.UseKeychain = true
+		case "0", "false", "no", "off":
+			c.UseKeychain = false
+		default:
+			return fmt.Errorf("use_keychain must be true or false")
+		}
 	default:
 		return fmt.Errorf("unknown config key %q (valid: %s)", key, strings.Join(ValidConfigKeys, ", "))
 	}
@@ -356,6 +410,8 @@ func GetKey(c *Config, key string, reveal bool) (string, error) {
 		v = fmt.Sprintf("%d", c.MaxSteps)
 	case "enable_mock":
 		v = fmt.Sprintf("%t", c.EnableMock)
+	case "use_keychain":
+		v = fmt.Sprintf("%t", c.UseKeychain)
 	default:
 		return "", fmt.Errorf("unknown config key %q (valid: %s)", key, strings.Join(ValidConfigKeys, ", "))
 	}

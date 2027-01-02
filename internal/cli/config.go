@@ -258,7 +258,7 @@ func newConfigCmd() *cobra.Command {
 	cmd.AddCommand(getCmd)
 	cmd.AddCommand(&cobra.Command{
 		Use:   "set <key> <value>",
-		Short: "Set a configuration value (stored in the config file, mode 0600)",
+		Short: "Set a configuration value (mode 0600 config file, or OS keychain for provider keys when use_keychain=true)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withRuntime(func(rt *Runtime) error {
