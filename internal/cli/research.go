@@ -369,7 +369,7 @@ func newPDFCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&outPath, "out", "o", "", "Destination file or directory (default: rnd data dir)")
-	cmd.Flags().BoolVar(&textOnly, "text", false, "Also extract text with pdftotext and print it to stdout")
+	cmd.Flags().BoolVar(&textOnly, "text", false, "Also extract text (pdftotext when available, built-in PDF reader as fallback) and print it to stdout")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	cmd.Flags().BoolVar(&fresh, "fresh", false, "Re-download and re-extract")
 	return cmd

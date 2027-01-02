@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	gopdf "github.com/ledongthuc/pdf"
+
 	"github.com/kdsmith18542/rnd/internal/model"
 )
 
@@ -210,18 +212,35 @@ func cleanPDFText(s string) string {
 	}, strings.ToValidUTF8(s, ""))
 }
 
-// ErrNoPDFTool means PDF text cannot be extracted on this machine.
+// ErrNoPDFTool means PDF text cannot be extracted on this machine. It is kept
+// for callers such as linked-folder indexing that treat "no PDF tool" as a
+// retryable condition; the built-in reader means extraction normally succeeds
+// without pdftotext.
 var ErrNoPDFTool = errors.New("pdftotext not found: install poppler-utils (e.g. `sudo apt install poppler-utils`) to extract PDF text")
 
-// pdfTextTimeout limits pdftotext, which can run forever on a damaged file. It
-// is shortened in tests.
+// pdfTextTimeout limits PDF extraction, which can run forever on a damaged
+// file. It is shortened in tests.
 var pdfTextTimeout = 2 * time.Minute
 
-func extractPDFText(ctx context.Context, pdfPath, txtPath string) error {
-	bin, err := exec.LookPath("pdftotext")
+func writeExtractedText(txtPath, text string) error {
+	f, err := os.CreateTemp(filepath.Dir(txtPath), filepath.Base(txtPath)+".*.tmp")
 	if err != nil {
-		return ErrNoPDFTool
+		return err
 	}
+	tmp := f.Name()
+	if _, err := f.WriteString(cleanPDFText(text)); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, txtPath)
+}
+
+func extractPDFWithTool(ctx context.Context, bin, pdfPath, txtPath string) error {
 	f, err := os.CreateTemp(filepath.Dir(txtPath), filepath.Base(txtPath)+".*.tmp")
 	if err != nil {
 		return err
@@ -239,7 +258,7 @@ func extractPDFText(ctx context.Context, pdfPath, txtPath string) error {
 			return ctx.Err()
 		}
 		if cctx.Err() != nil {
-			return fmt.Errorf("pdftotext did not finish within %s", pdfTextTimeout)
+			return fmt.Errorf("pdftotext did not finish within %s: %w", pdfTextTimeout, context.DeadlineExceeded)
 		}
 		return fmt.Errorf("pdftotext failed: %v (%s)", err, truncate(strings.TrimSpace(string(out)), 300))
 	}
@@ -247,10 +266,94 @@ func extractPDFText(ctx context.Context, pdfPath, txtPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(tmp, []byte(cleanPDFText(string(raw))), 0o600); err != nil {
-		return err
+	return writeExtractedText(txtPath, string(raw))
+}
+
+// extractPDFWithGo reads a PDF with the pure-Go reader. Each page's text is
+// joined with a form feed, matching the page breaks pdftotext produces.
+func extractPDFWithGo(pdfPath string) (text string, err error) {
+	f, r, err := gopdf.Open(pdfPath)
+	if err != nil {
+		return "", err
 	}
-	return os.Rename(tmp, txtPath)
+	defer f.Close()
+	// The library recovers most panics itself, but malformed objects can still
+	// panic while walking the page tree.
+	defer func() {
+		if e := recover(); e != nil {
+			text, err = "", fmt.Errorf("malformed PDF: %v", e)
+		}
+	}()
+	pages := r.NumPage()
+	if pages < 1 {
+		return "", errors.New("PDF has no pages")
+	}
+	var b strings.Builder
+	for i := 1; i <= pages; i++ {
+		if i > 1 {
+			b.WriteByte('\f')
+		}
+		pageText, perr := r.Page(i).GetPlainText(nil)
+		if perr != nil {
+			return "", perr
+		}
+		b.WriteString(pageText)
+	}
+	return b.String(), nil
+}
+
+func extractPDFWithGoTimed(ctx context.Context, pdfPath, txtPath string) error {
+	type result struct {
+		text string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		text, err := extractPDFWithGo(pdfPath)
+		done <- result{text, err}
+	}()
+	cctx, cancel := context.WithTimeout(ctx, pdfTextTimeout)
+	defer cancel()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			return r.err
+		}
+		return writeExtractedText(txtPath, r.text)
+	case <-cctx.Done():
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("built-in PDF reader did not finish within %s: %w", pdfTextTimeout, context.DeadlineExceeded)
+	}
+}
+
+// extractPDFText prefers pdftotext when it is installed and falls back to the
+// pure-Go reader when it is missing or fails on a file.
+func extractPDFText(ctx context.Context, pdfPath, txtPath string) error {
+	var toolErr error
+	if bin, err := exec.LookPath("pdftotext"); err == nil {
+		toolErr = extractPDFWithTool(ctx, bin, pdfPath, txtPath)
+		if toolErr == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(toolErr, context.DeadlineExceeded) {
+			return toolErr
+		}
+	}
+	if err := extractPDFWithGoTimed(ctx, pdfPath, txtPath); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if toolErr != nil {
+			return fmt.Errorf("%v; built-in PDF reader failed: %w", toolErr, err)
+		}
+		return fmt.Errorf("built-in PDF reader failed: %w", err)
+	}
+	return nil
 }
 
 // ExtractPDF returns the text of a PDF held in memory, with a form feed between

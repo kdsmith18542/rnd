@@ -54,8 +54,10 @@ S2 is the fallback.
 `research_fulltext` / `rnd pdf --text` downloads the open-access PDF (the listed
 link first, then arXiv, OpenAlex and, when an email is set, Unpaywall if that
 link does not yield a PDF), stores it in the
-[data directory](ARCHITECTURE.md#data-locations), extracts text with `pdftotext` (up
-to two minutes per PDF) and can return the passages that best match a query.
+[data directory](ARCHITECTURE.md#data-locations), extracts text with `pdftotext`
+(up to two minutes per PDF) and can return the passages that best match a query.
+When `pdftotext` is not installed — or fails on a file — a built-in pure-Go PDF
+reader extracts the text instead and keeps page breaks for page citations.
 
 PDF links are followed only to public internet addresses, redirects included. A PDF on
 your own computer or network can be added with `rnd source add` instead.
@@ -65,5 +67,5 @@ Extracted text is saved in SQLite and indexed into the library FTS5 search, so
 as well as titles, abstracts, notes and tags, and show a matching excerpt. `research_fulltext` query results include 1-based PDF
 page numbers, which lets the analyst cite `(Author et al., Year, p. N)`.
 
-`rnd doctor` reports whether `pdftotext` is installed; install `poppler-utils`
-if it is missing.
+`rnd doctor` reports whether `pdftotext` is installed. Installing `poppler-utils`
+is optional and gives better results on complex layouts and scanned-style text.

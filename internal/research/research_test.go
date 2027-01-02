@@ -1,6 +1,7 @@
 package research
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -998,6 +999,90 @@ func TestPageExcerpts(t *testing.T) {
 	ex = FindPageExcerpts(edge, "match", 1)
 	if len(ex) != 1 || ex[0].Page != 1 || strings.Contains(ex[0].Text, "continuation") {
 		t.Errorf("cross-page merge = %+v", ex)
+	}
+}
+
+// testPDF builds a small, valid PDF with one text line per page.
+func testPDF(pages ...string) []byte {
+	if len(pages) == 0 {
+		pages = []string{""}
+	}
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.4\n")
+	offsets := map[int]int{}
+	obj := func(n int, body string) {
+		offsets[n] = b.Len()
+		fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", n, body)
+	}
+	n := len(pages)
+	fontObj := 3 + 2*n
+	kids := make([]string, n)
+	for i := range pages {
+		kids[i] = fmt.Sprintf("%d 0 R", 3+i)
+	}
+	obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	obj(2, fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), n))
+	for i, text := range pages {
+		pageObj, contentObj := 3+i, 3+n+i
+		obj(pageObj, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R /Resources << /Font << /F1 %d 0 R >> >> >>", contentObj, fontObj))
+		stream := fmt.Sprintf("BT /F1 12 Tf 72 720 Td (%s) Tj ET", text)
+		obj(contentObj, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream))
+	}
+	obj(fontObj, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+	xref := b.Len()
+	fmt.Fprintf(&b, "xref\n0 %d\n", fontObj+1)
+	b.WriteString("0000000000 65535 f \n")
+	for i := 1; i <= fontObj; i++ {
+		fmt.Fprintf(&b, "%010d 00000 n \n", offsets[i])
+	}
+	fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", fontObj+1, xref)
+	return b.Bytes()
+}
+
+func TestBuiltinPDFTextFallback(t *testing.T) {
+	dir := t.TempDir()
+	pdfPath := filepath.Join(dir, "in.pdf")
+	if err := os.WriteFile(pdfPath, testPDF("Hello PDF Fallback", "Second page text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without pdftotext on PATH, extraction uses the pure-Go reader and keeps
+	// page breaks for page citations.
+	t.Setenv("PATH", t.TempDir())
+	out := filepath.Join(dir, "out.txt")
+	if err := extractPDFText(context.Background(), pdfPath, out); err != nil {
+		t.Fatalf("fallback extraction: %v", err)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "Hello PDF Fallback") || !strings.Contains(text, "Second page text") || PageCount(text) != 2 {
+		t.Fatalf("fallback text = %q (pages %d)", text, PageCount(text))
+	}
+
+	// A pdftotext that fails also falls back instead of losing the text.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "pdftotext"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	out2 := filepath.Join(dir, "out2.txt")
+	if err := extractPDFText(context.Background(), pdfPath, out2); err != nil {
+		t.Fatalf("failed-tool fallback: %v", err)
+	}
+	if raw, err := os.ReadFile(out2); err != nil || !strings.Contains(string(raw), "Hello PDF Fallback") {
+		t.Fatalf("fallback after tool failure = %q, %v", raw, err)
+	}
+
+	// A file that is not a valid PDF reports the built-in reader error.
+	bad := filepath.Join(dir, "bad.pdf")
+	if err := os.WriteFile(bad, []byte("not a pdf"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractPDFText(context.Background(), bad, filepath.Join(dir, "bad.txt")); err == nil || !strings.Contains(err.Error(), "built-in PDF reader failed") {
+		t.Fatalf("bad PDF err = %v", err)
 	}
 }
 
