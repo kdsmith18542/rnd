@@ -10,8 +10,9 @@
 `rnd` is a local-first tool for doing **literature-grounded R&D** on software
 projects. It combines three things that normally live in separate tools:
 
-1. **A free scholarly research layer** — Semantic Scholar, OpenAlex and arXiv
-   behind one normalized, cached, rate-limited service.
+1. **A free scholarly research layer** — Semantic Scholar, OpenAlex, arXiv,
+   Crossref and PubMed/Europe PMC behind one normalized, cached, rate-limited
+   service.
 2. **A CLI + MCP server for coding agents** — external harnesses (OpenCode,
    Claude Code, Codex, Goose, Cline, …) can search papers, follow citations,
    read open-access full text and record findings in a project research library.
@@ -94,7 +95,7 @@ models exercise the research tools, library and document pipeline offline.
    document.
 2. **Open Settings** — add an API key for one or more cloud providers, and
    optionally free Semantic Scholar / OpenAlex API keys.
-3. **Research tab** — search papers across the three sources, inspect
+3. **Research tab** — search papers across all sources, inspect
    citations/references/related work, extract open-access full text, and save
    papers with statuses, tags and notes.
 4. **Analyst tab** — start a session and ask for an investigation or a
@@ -125,7 +126,7 @@ models exercise the research tools, library and document pipeline offline.
   `~/Library/Application Support/rnd/` on macOS (see
   [data locations](docs/ARCHITECTURE.md#data-locations)). rnd connects only to the
   research sources, the model providers you configure, the sites that host the PDFs
-  you or an agent open, Unpaywall if you set an email address, and GitHub when the
+  you or an agent open, Unpaywall and Crossref if you set a contact email, and GitHub when the
   analyst looks up the project's repository. No telemetry.
 - The analyst cannot read secret files such as `.env`, or files git ignores (see
   [private files](docs/ANALYST.md#private-files)).
@@ -141,7 +142,7 @@ Please report security issues privately — see [SECURITY.md](SECURITY.md).
 | [CLI reference](docs/CLI.md) | All commands, output modes, `doctor`, `backup`/`restore` |
 | [MCP & agent integration](docs/MCP.md) | MCP tools, harness registration, shell-out tips |
 | [Providers](docs/PROVIDERS.md) | OpenCode Go, OpenRouter, MiMo Token Plan, keys and env vars |
-| [Research sources](docs/RESEARCH.md) | Semantic Scholar, OpenAlex, arXiv, caching and rate limits |
+| [Research sources](docs/RESEARCH.md) | Semantic Scholar, OpenAlex, arXiv, Crossref, PubMed/Europe PMC, caching and rate limits |
 | [Built-in analyst](docs/ANALYST.md) | Tool set, library memory, documents, compaction, streaming |
 | [Architecture](docs/ARCHITECTURE.md) | Components, data locations, HTTP API, security headers |
 | [Development](docs/DEVELOPMENT.md) | Build/test commands, frontend loop, notices, release process |
@@ -166,8 +167,7 @@ Please report security issues privately — see [SECURITY.md](SECURITY.md).
   cite issue/PR links. Linking documents to issues/PRs is not implemented yet.
 - Possible later work: bibliography insertion into documents, Zotero import,
   PDF annotation, checking claims against the papers they cite, additional
-  sources (PubMed/Europe PMC, Crossref, DBLP, Hugging Face), multi-user/remote
-  mode.
+  sources (DBLP, Hugging Face), multi-user/remote mode.
 
 ## Related projects
 

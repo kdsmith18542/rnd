@@ -314,7 +314,7 @@ export default function SettingsView({ config, models, onClose, onSaved }: Props
             </div>
             <div className="provider-card">
               <div className="provider-card-head">
-                <div className="provider-name">Contact email for Unpaywall <span className="faint small">(optional)</span></div>
+                <div className="provider-name">Contact email for Unpaywall and Crossref <span className="faint small">(optional)</span></div>
               </div>
               <p className="provider-desc">Sent only to Unpaywall, which requires it, to look up open-access PDFs when a paper has no working PDF link.</p>
               <input className="input" type="email" value={openalexEmail} onChange={(e) => setOpenalexEmail(e.target.value)} placeholder="you@example.com" />

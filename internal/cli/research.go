@@ -43,7 +43,7 @@ func newSearchCmd() *cobra.Command {
 	var asJSON, fresh, brief bool
 	cmd := &cobra.Command{
 		Use:   "search <query...>",
-		Short: "Search Semantic Scholar, OpenAlex and arXiv (merged and de-duplicated)",
+		Short: "Search Semantic Scholar, OpenAlex, arXiv, Crossref and PubMed/Europe PMC (merged and de-duplicated)",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := strings.Join(args, " ")
@@ -78,7 +78,7 @@ func newSearchCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&sources, "source", "", "Comma-separated sources: s2, openalex, arxiv (default: all)")
+	cmd.Flags().StringVar(&sources, "source", "", "Comma-separated sources: s2, openalex, arxiv, crossref, pubmed (default: all)")
 	cmd.Flags().IntVarP(&limit, "limit", "n", 10, "Number of merged results (1-50)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	cmd.Flags().BoolVar(&brief, "brief", false, "With --json, output compact papers (no abstracts/author lists; for harnesses)")

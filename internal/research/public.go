@@ -56,15 +56,17 @@ func NormalizeSources(in []string) ([]string, error) {
 				s = "s2"
 			case "oa":
 				s = "openalex"
+			case "europepmc", "europe-pmc", "europe_pmc", "pmc", "pubmed", "pubmed-central":
+				s = "pubmed"
 			}
 			switch s {
-			case "s2", "openalex", "arxiv":
+			case "s2", "openalex", "arxiv", "crossref", "pubmed":
 				if !seen[s] {
 					seen[s] = true
 					out = append(out, s)
 				}
 			default:
-				return nil, fmt.Errorf("unknown source %q (valid: s2, openalex, arxiv)", s)
+				return nil, fmt.Errorf("unknown source %q (valid: s2, openalex, arxiv, crossref, pubmed)", s)
 			}
 		}
 	}
@@ -82,6 +84,10 @@ func (s *Service) searchSource(ctx context.Context, source, query string, limit 
 		return s.openalexSearch(ctx, query, limit, fresh)
 	case "arxiv":
 		return s.arxivSearch(ctx, query, limit, fresh)
+	case "crossref":
+		return s.crossrefSearch(ctx, query, limit, fresh)
+	case "pubmed":
+		return s.pubmedSearch(ctx, query, limit, fresh)
 	default:
 		return nil, fmt.Errorf("unknown source %q", source)
 	}
@@ -248,12 +254,19 @@ func (s *Service) GetPaper(ctx context.Context, ref string, fresh bool) (*model.
 			attempts = append(attempts, fetchAttempt{"arxiv", func() (*model.Paper, error) { return s.arxivGet(ctx, id, fresh) }})
 		}
 	}
+	addPubMed := func() {
+		if strings.HasPrefix(norm, "pubmed:") {
+			id := strings.TrimPrefix(norm, "pubmed:")
+			attempts = append(attempts, fetchAttempt{"pubmed", func() (*model.Paper, error) { return s.pubmedLookup(ctx, id, fresh) }})
+		}
+	}
 
 	switch {
 	case strings.HasPrefix(norm, "s2:"), strings.HasPrefix(norm, "corpusid:"):
 		addS2()
 	case strings.HasPrefix(norm, "pubmed:"):
 		addOA()
+		addPubMed()
 		addS2()
 	case strings.HasPrefix(norm, "openalex:"):
 		addOA()

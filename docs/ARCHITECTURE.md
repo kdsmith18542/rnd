@@ -11,7 +11,7 @@
 ┌────────────────────────────────────────▼─────────────────────────────────────────┐
 │ Go core: one static binary (cmd/rnd + internal/*)                                │
 │                                                                                  │
-│ research    Semantic Scholar · OpenAlex · arXiv · Unpaywall fallback             │
+│ research    Semantic Scholar · OpenAlex · arXiv · Crossref · PubMed/Europe PMC   │
 │             merge/dedupe · rate limits · retry/backoff · SQLite cache            │
 │ llm         OpenAI-compatible SSE client · providers · model catalog             │
 │             usage meters · offline mock provider                                 │
