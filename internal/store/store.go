@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -308,7 +309,11 @@ func ValidateDatabase(path string) error {
 	if readErr != nil || string(header) != "SQLite format 3\x00" {
 		return fmt.Errorf("%s is not a SQLite database", path)
 	}
-	u := &url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: "mode=ro"}
+	uriPath := filepath.ToSlash(abs)
+	if runtime.GOOS == "windows" && !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath // file:///C:/... is required for drive-letter paths
+	}
+	u := &url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return err

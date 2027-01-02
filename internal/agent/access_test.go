@@ -56,7 +56,8 @@ func withoutRipgrep(t *testing.T) {
 		t.Skip("git not installed")
 	}
 	dir := t.TempDir()
-	if err := os.Symlink(bin, filepath.Join(dir, "git")); err != nil {
+	// Keep the platform's executable suffix (git.exe on Windows).
+	if err := os.Symlink(bin, filepath.Join(dir, filepath.Base(bin))); err != nil {
 		t.Skip(err)
 	}
 	t.Setenv("PATH", dir)

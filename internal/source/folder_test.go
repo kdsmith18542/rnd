@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -206,6 +207,9 @@ func TestMissingFolderKeepsIndex(t *testing.T) {
 }
 
 func TestUnreadableSubfolderKeepsItsIndex(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod does not make files unreadable on Windows")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root can read everything")
 	}
@@ -226,6 +230,9 @@ func TestUnreadableSubfolderKeepsItsIndex(t *testing.T) {
 }
 
 func TestTemporaryProblemIsRetried(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod does not make files unreadable on Windows")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root can read everything")
 	}

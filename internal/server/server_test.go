@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -223,7 +224,7 @@ func TestConfigRoundTripAndMasking(t *testing.T) {
 	}
 	// Config file on disk is private and contains the stored values.
 	info, err := os.Stat(s.cfg.ConfigPath())
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("config file mode: %v, %v", info, err)
 	}
 	disk, _ := os.ReadFile(s.cfg.ConfigPath())
@@ -871,7 +872,8 @@ func TestAccessLinks(t *testing.T) {
 	if status, token := redeem(link); status != http.StatusUnauthorized || token != "" || used != 1 {
 		t.Fatalf("second use: %d, token %q, callbacks: %d", status, token, used)
 	}
-	if status, token := redeem(s.app.AccessLink(s.ts.URL, time.Nanosecond, nil)); status != http.StatusUnauthorized || token != "" {
+	time.Sleep(5 * time.Millisecond)
+	if status, token := redeem(s.app.AccessLink(s.ts.URL, time.Millisecond, nil)); status != http.StatusUnauthorized || token != "" {
 		t.Fatalf("expired link: %d, token %q", status, token)
 	}
 	if status, token := redeem("/#code="); status != http.StatusUnauthorized || token != "" {
@@ -1080,7 +1082,7 @@ func TestInspectGitDoesNotRunRepoFilters(t *testing.T) {
 			write(filepath.Join(dir, ".git", "info", "attributes"), "*.txt filter=a=b.c\n", 0o644)
 		},
 		"process from include": func(t *testing.T, dir string) {
-			write(filepath.Join(dir, ".git", "extra"), "[filter \"x\"]\n\tprocess = "+script+"\n", 0o644)
+			write(filepath.Join(dir, ".git", "extra"), "[filter \"x\"]\n\tprocess = "+filepath.ToSlash(script)+"\n", 0o644)
 			run(dir, "config", "include.path", "extra")
 			write(filepath.Join(dir, ".git", "info", "attributes"), "*.txt filter=x\n", 0o644)
 		},
