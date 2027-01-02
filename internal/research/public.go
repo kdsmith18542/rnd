@@ -58,15 +58,17 @@ func NormalizeSources(in []string) ([]string, error) {
 				s = "openalex"
 			case "europepmc", "europe-pmc", "europe_pmc", "pmc", "pubmed", "pubmed-central":
 				s = "pubmed"
+			case "hf", "hugging-face", "huggingface-papers":
+				s = "huggingface"
 			}
 			switch s {
-			case "s2", "openalex", "arxiv", "crossref", "pubmed":
+			case "s2", "openalex", "arxiv", "crossref", "pubmed", "dblp", "huggingface":
 				if !seen[s] {
 					seen[s] = true
 					out = append(out, s)
 				}
 			default:
-				return nil, fmt.Errorf("unknown source %q (valid: s2, openalex, arxiv, crossref, pubmed)", s)
+				return nil, fmt.Errorf("unknown source %q (valid: s2, openalex, arxiv, crossref, pubmed, dblp, huggingface)", s)
 			}
 		}
 	}
@@ -88,6 +90,10 @@ func (s *Service) searchSource(ctx context.Context, source, query string, limit 
 		return s.crossrefSearch(ctx, query, limit, fresh)
 	case "pubmed":
 		return s.pubmedSearch(ctx, query, limit, fresh)
+	case "dblp":
+		return s.dblpSearch(ctx, query, limit, fresh)
+	case "huggingface":
+		return s.huggingfaceSearch(ctx, query, limit, fresh)
 	default:
 		return nil, fmt.Errorf("unknown source %q", source)
 	}

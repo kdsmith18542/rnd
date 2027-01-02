@@ -9,11 +9,13 @@ import (
 )
 
 var sourceWeights = map[string]float64{
-	"s2":       1.0,
-	"openalex": 0.8,
-	"arxiv":    0.7,
-	"pubmed":   0.75,
-	"crossref": 0.65,
+	"s2":          1.0,
+	"openalex":    0.8,
+	"arxiv":       0.7,
+	"pubmed":      0.75,
+	"crossref":    0.65,
+	"dblp":        0.6,
+	"huggingface": 0.55,
 }
 
 type mergedEntry struct {

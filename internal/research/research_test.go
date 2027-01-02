@@ -97,11 +97,12 @@ func workJSON(id, title, arxiv, doi, pdf string, year, cited int, refs, related 
 }
 
 type fakeBackends struct {
-	s2, oa, arxiv                *httptest.Server
-	crossref, pubmed             *httptest.Server
-	s2Count, oaCount, arxivCount atomic.Int64
-	crossrefCount, pubmedCount   atomic.Int64
-	s2Status                     atomic.Int64 // 0 => 200, otherwise forced HTTP status
+	s2, oa, arxiv, crossref, pubmed *httptest.Server
+	dblp, hf                        *httptest.Server
+	s2Count, oaCount, arxivCount    atomic.Int64
+	crossrefCount, pubmedCount      atomic.Int64
+	dblpCount, hfCount              atomic.Int64
+	s2Status                        atomic.Int64 // 0 => 200, otherwise forced HTTP status
 }
 
 func newFakeBackends(t *testing.T) *fakeBackends {
@@ -175,12 +176,24 @@ func newFakeBackends(t *testing.T) *fakeBackends {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"hitCount":0,"resultList":{"result":[]}}`)
 	}))
+	fb.dblp = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fb.dblpCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"result":{"hits":{}}}`)
+	}))
+	fb.hf = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fb.hfCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `[]`)
+	}))
 	t.Cleanup(func() {
 		fb.s2.Close()
 		fb.oa.Close()
 		fb.arxiv.Close()
 		fb.crossref.Close()
 		fb.pubmed.Close()
+		fb.dblp.Close()
+		fb.hf.Close()
 	})
 	return fb
 }
@@ -210,6 +223,8 @@ func newTestService(t *testing.T, fb *fakeBackends, s2Key string) (*Service, *st
 	svc.ArxivBaseURL = fb.arxiv.URL
 	svc.CrossrefBaseURL = fb.crossref.URL
 	svc.PubmedBaseURL = fb.pubmed.URL
+	svc.DBLPBaseURL = fb.dblp.URL
+	svc.HuggingFaceBaseURL = fb.hf.URL
 	svc.DisableRateLimit = true // fake backends need no pacing
 	return svc, st
 }
@@ -260,14 +275,16 @@ func TestSearchMergesSourcesAndCaches(t *testing.T) {
 	// Second identical call must be fully served from the SQLite cache.
 	s2n, oan, arxivn := fb.s2Count.Load(), fb.oaCount.Load(), fb.arxivCount.Load()
 	crn, pmn := fb.crossrefCount.Load(), fb.pubmedCount.Load()
+	dblpn, hfn := fb.dblpCount.Load(), fb.hfCount.Load()
 	if _, err := svc.Search(context.Background(), "shared topic", SearchOptions{Limit: 10}); err != nil {
 		t.Fatal(err)
 	}
 	if fb.s2Count.Load() != s2n || fb.oaCount.Load() != oan || fb.arxivCount.Load() != arxivn ||
-		fb.crossrefCount.Load() != crn || fb.pubmedCount.Load() != pmn {
-		t.Fatalf("expected cache hit, requests changed: s2 %d->%d oa %d->%d arxiv %d->%d crossref %d->%d pubmed %d->%d",
+		fb.crossrefCount.Load() != crn || fb.pubmedCount.Load() != pmn ||
+		fb.dblpCount.Load() != dblpn || fb.hfCount.Load() != hfn {
+		t.Fatalf("expected cache hit, requests changed: s2 %d->%d oa %d->%d arxiv %d->%d crossref %d->%d pubmed %d->%d dblp %d->%d hf %d->%d",
 			s2n, fb.s2Count.Load(), oan, fb.oaCount.Load(), arxivn, fb.arxivCount.Load(),
-			crn, fb.crossrefCount.Load(), pmn, fb.pubmedCount.Load())
+			crn, fb.crossrefCount.Load(), pmn, fb.pubmedCount.Load(), dblpn, fb.dblpCount.Load(), hfn, fb.hfCount.Load())
 	}
 	// Fresh bypasses the cache.
 	if _, err := svc.Search(context.Background(), "shared topic", SearchOptions{Limit: 10, Fresh: true}); err != nil {
@@ -435,6 +452,122 @@ func TestPubmedSearchAndLookup(t *testing.T) {
 	}
 }
 
+func TestDBLPSearch(t *testing.T) {
+	const body = `{"result":{"status":{"@code":"200","text":"ok"},"hits":{"@total":"2","@sent":"2","@first":"0","hit":[
+	  {"@id":"DBLP:conf/x/1","info":{
+	    "title":"Retrieval-Augmented Generation for Code.",
+	    "authors":{"author":[{"@pid":"1/1","text":"Ada Lovelace"},{"text":"Grace Hopper"}]},
+	    "venue":"NeurIPS","year":"2024","type":"Conference and Workshop Papers",
+	    "doi":"10.5555/DBLP-1","ee":["https://doi.org/10.5555/DBLP-1","https://example.org/paper.pdf"],
+	    "url":"https://dblp.org/rec/conf/x/1"}},
+	  {"@id":"DBLP:journals/y/2","info":{
+	    "title":"Single Object Hit","authors":{"author":{"@pid":"2/2","text":"Alan Turing"}},
+	    "venue":"JMLR","year":2022,"ee":"https://example.org/other.pdf"}}
+	]}}}`
+	var hits atomic.Int64
+	var lastQuery atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		lastQuery.Store(r.URL.Query())
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+
+	svc, _ := newTestService(t, newFakeBackends(t), "")
+	svc.DBLPBaseURL = srv.URL
+	res, err := svc.Search(context.Background(), "retrieval augmented", SearchOptions{Sources: []string{"dblp"}, Limit: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Papers) != 2 {
+		t.Fatalf("papers = %d: %+v", len(res.Papers), res.Papers)
+	}
+	p := res.Papers[0]
+	if p.Title != "Retrieval-Augmented Generation for Code" || p.DOI != "10.5555/dblp-1" || p.ID != "doi:10.5555/dblp-1" ||
+		p.Venue != "NeurIPS" || p.Year != 2024 || p.URL != "https://doi.org/10.5555/DBLP-1" ||
+		p.PDFURL != "https://example.org/paper.pdf" {
+		t.Fatalf("paper = %+v", p)
+	}
+	if len(p.Authors) != 2 || p.Authors[0].Name != "Ada Lovelace" || p.Authors[1].Name != "Grace Hopper" {
+		t.Fatalf("authors = %+v", p.Authors)
+	}
+	if len(p.Sources) != 1 || p.Sources[0] != "dblp" {
+		t.Fatalf("sources = %v", p.Sources)
+	}
+	second := res.Papers[1]
+	if second.Title != "Single Object Hit" || len(second.Authors) != 1 || second.Authors[0].Name != "Alan Turing" ||
+		second.Year != 2022 || second.URL != "https://example.org/other.pdf" {
+		t.Fatalf("second paper = %+v", second)
+	}
+	q := lastQuery.Load().(url.Values)
+	if q.Get("q") != "retrieval augmented" || q.Get("format") != "json" || q.Get("h") != "3" {
+		t.Fatalf("query params = %v", q)
+	}
+	if _, err := svc.Search(context.Background(), "retrieval augmented", SearchOptions{Sources: []string{"dblp"}, Limit: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("cached search hit DBLP %d times", hits.Load())
+	}
+}
+
+func TestHuggingFaceSearch(t *testing.T) {
+	const body = `[
+	  {"id":"1706.03762","title":"Attention Is All You Need","summary":"The dominant sequence transduction models...",
+	   "ai_summary":"A Transformer based purely on attention.","ai_keywords":["attention","transformer"],
+	   "publishedAt":"2017-06-12T17:57:34.000Z","upvotes":155,"projectPage":"https://example.org/transformer",
+	   "authors":[{"name":"Ashish Vaswani"},{"name":"Noam Shazeer"}]},
+	  {"id":"aclanthology-2024","title":"Non ArXiv HF Paper","summary":"Summary text",
+	   "publishedAt":"2024-02-03T00:00:00.000Z","authors":[{"name":"Test Author"}]}
+	]`
+	var hits atomic.Int64
+	var lastQuery atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		lastQuery.Store(r.URL.Query())
+		if r.URL.Path != "/papers" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+
+	svc, _ := newTestService(t, newFakeBackends(t), "")
+	svc.HuggingFaceBaseURL = srv.URL
+	res, err := svc.Search(context.Background(), "attention", SearchOptions{Sources: []string{"huggingface"}, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Papers) != 2 {
+		t.Fatalf("papers = %d: %+v", len(res.Papers), res.Papers)
+	}
+	p := res.Papers[0]
+	if p.Title != "Attention Is All You Need" || p.ArxivID != "1706.03762" || p.ID != "arxiv:1706.03762" ||
+		p.Abstract != "The dominant sequence transduction models..." || p.TLDR != "A Transformer based purely on attention." ||
+		p.URL != "https://example.org/transformer" || p.PDFURL != "https://arxiv.org/pdf/1706.03762" ||
+		p.Year != 2017 || p.PubDate != "2017-06-12" || len(p.Authors) != 2 || p.Authors[0].Name != "Ashish Vaswani" ||
+		len(p.Fields) != 2 || p.Fields[0] != "attention" || len(p.Sources) != 1 || p.Sources[0] != "huggingface" {
+		t.Fatalf("paper = %+v", p)
+	}
+	second := res.Papers[1]
+	if second.Title != "Non ArXiv HF Paper" || second.ArxivID != "" || !strings.HasPrefix(second.ID, "title:") ||
+		second.URL != "https://huggingface.co/papers/aclanthology-2024" || second.Year != 2024 {
+		t.Fatalf("second paper = %+v", second)
+	}
+	q := lastQuery.Load().(url.Values)
+	if q.Get("search") != "attention" || q.Get("limit") != "2" {
+		t.Fatalf("query params = %v", q)
+	}
+	if _, err := svc.Search(context.Background(), "attention", SearchOptions{Sources: []string{"huggingface"}, Limit: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("cached search hit Hugging Face %d times", hits.Load())
+	}
+}
+
 func TestGetPaperRoutes(t *testing.T) {
 	fb := newFakeBackends(t)
 	svc, st := newTestService(t, fb, "")
@@ -593,11 +726,11 @@ func TestNormalizeSources(t *testing.T) {
 		t.Fatalf("NormalizeSources = %v, %v", got, err)
 	}
 	def, err := NormalizeSources(nil)
-	if err != nil || strings.Join(def, ",") != "s2,openalex,arxiv,crossref,pubmed" {
+	if err != nil || strings.Join(def, ",") != "s2,openalex,arxiv,crossref,pubmed,dblp,huggingface" {
 		t.Fatalf("default sources = %v, %v", def, err)
 	}
-	aliases, err := NormalizeSources([]string{"europepmc, Europe-PMC", "pmc", "crossref"})
-	if err != nil || strings.Join(aliases, ",") != "pubmed,crossref" {
+	aliases, err := NormalizeSources([]string{"europepmc, Europe-PMC", "pmc", "crossref", "hf, huggingface-papers"})
+	if err != nil || strings.Join(aliases, ",") != "pubmed,crossref,huggingface" {
 		t.Fatalf("aliases = %v, %v", aliases, err)
 	}
 	if _, err := NormalizeSources([]string{"bogus"}); err == nil {

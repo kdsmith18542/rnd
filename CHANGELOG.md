@@ -12,12 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documents can be edited in the Documents tab: change the title, kind and Markdown,
   then save (or press Ctrl/⌘+S). Earlier versions stay in the history, and the
   citation check updates after saving.
-- Two more research sources are included in searches by default: **Crossref**
-  (DOI metadata, authors, venue, citation counts, PDF links) and **PubMed/Europe
-  PMC** (biomedical records with PMIDs and open-access PDF links). Select sources
-  with `--source` / the `sources` parameter (`crossref`, `pubmed`, or aliases
-  `europepmc`/`pmc`). `pubmed:` IDs also resolve through Europe PMC as a
-  fallback when OpenAlex and Semantic Scholar lack the record.
+- Four more research sources are included in searches by default: **Crossref**
+  (DOI metadata, authors, venue, citation counts, PDF links), **PubMed/Europe
+  PMC** (biomedical records with PMIDs and open-access PDF links), **DBLP**
+  (computer-science venues, authors, DOI and PDF links) and **Hugging Face
+  Papers** (trending and recent machine-learning papers with summaries, AI
+  keywords, authors and arXiv PDFs). Select sources with `--source` / the
+  `sources` parameter (`crossref`, `pubmed`, `dblp`, `huggingface`, or aliases
+  such as `europepmc`, `pmc`, `hf`). `pubmed:` IDs also resolve through Europe
+  PMC as a fallback when OpenAlex and Semantic Scholar lack the record.
 
 ## [0.4.0] - 2027-01-01
 

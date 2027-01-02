@@ -11,8 +11,8 @@
 projects. It combines three things that normally live in separate tools:
 
 1. **A free scholarly research layer** — Semantic Scholar, OpenAlex, arXiv,
-   Crossref and PubMed/Europe PMC behind one normalized, cached, rate-limited
-   service.
+   Crossref, PubMed/Europe PMC, DBLP and Hugging Face Papers behind one
+   normalized, cached, rate-limited service.
 2. **A CLI + MCP server for coding agents** — external harnesses (OpenCode,
    Claude Code, Codex, Goose, Cline, …) can search papers, follow citations,
    read open-access full text and record findings in a project research library.
@@ -142,7 +142,7 @@ Please report security issues privately — see [SECURITY.md](SECURITY.md).
 | [CLI reference](docs/CLI.md) | All commands, output modes, `doctor`, `backup`/`restore` |
 | [MCP & agent integration](docs/MCP.md) | MCP tools, harness registration, shell-out tips |
 | [Providers](docs/PROVIDERS.md) | OpenCode Go, OpenRouter, MiMo Token Plan, keys and env vars |
-| [Research sources](docs/RESEARCH.md) | Semantic Scholar, OpenAlex, arXiv, Crossref, PubMed/Europe PMC, caching and rate limits |
+| [Research sources](docs/RESEARCH.md) | Semantic Scholar, OpenAlex, arXiv, Crossref, PubMed/Europe PMC, DBLP, Hugging Face Papers, caching and rate limits |
 | [Built-in analyst](docs/ANALYST.md) | Tool set, library memory, documents, compaction, streaming |
 | [Architecture](docs/ARCHITECTURE.md) | Components, data locations, HTTP API, security headers |
 | [Development](docs/DEVELOPMENT.md) | Build/test commands, frontend loop, notices, release process |
@@ -166,8 +166,8 @@ Please report security issues privately — see [SECURITY.md](SECURITY.md).
   issues and pull requests via `GITHUB_TOKEN`/`GH_TOKEN` (or `gh auth`), and
   cite issue/PR links. Linking documents to issues/PRs is not implemented yet.
 - Possible later work: bibliography insertion into documents, Zotero import,
-  PDF annotation, checking claims against the papers they cite, additional
-  sources (DBLP, Hugging Face), multi-user/remote mode.
+  PDF annotation, checking claims against the papers they cite, multi-user/remote
+  mode.
 
 ## Related projects
 

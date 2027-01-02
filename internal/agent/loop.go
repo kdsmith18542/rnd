@@ -801,7 +801,7 @@ func (r *Runner) buildSystemPromptFor(sess *model.Session, project *model.Projec
 		b.WriteString("(none yet — create deliverables with write_document)\n")
 	}
 
-	b.WriteString("\n## Research sources\nSemantic Scholar (s2), OpenAlex, arXiv, Crossref and PubMed/Europe PMC (pubmed) are queried together by research_search. A source that is rate-limited or missing a paper appears under \"warnings\"; continue with the other sources and adapt. Full text comes from open-access PDFs; some papers have none.\n")
+	b.WriteString("\n## Research sources\nSemantic Scholar (s2), OpenAlex, arXiv, Crossref, PubMed/Europe PMC (pubmed), DBLP and Hugging Face Papers (huggingface) are queried together by research_search. A source that is rate-limited or missing a paper appears under \"warnings\"; continue with the other sources and adapt. Full text comes from open-access PDFs; some papers have none.\n")
 	return b.String()
 }
 

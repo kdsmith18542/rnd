@@ -152,7 +152,7 @@ func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "rnd",
 		Short:         "R&D workbench: scholarly research tools, library, MCP server and GUI",
-		Long:          "rnd is an R&D workbench for research-driven software projects.\n\nIt queries Semantic Scholar, OpenAlex, arXiv, Crossref and PubMed/Europe PMC, keeps a persistent per-project\nresearch library with notes, exposes everything as a CLI and MCP server for\ncoding agents, and ships a local GUI where cloud models (OpenCode Go, OpenRouter,\nMiMo Token Plan) act as R&D analysts that write plans, design docs and papers.",
+		Long:          "rnd is an R&D workbench for research-driven software projects.\n\nIt queries Semantic Scholar, OpenAlex, arXiv, Crossref, PubMed/Europe PMC, DBLP and Hugging Face, keeps a persistent per-project\nresearch library with notes, exposes everything as a CLI and MCP server for\ncoding agents, and ships a local GUI where cloud models (OpenCode Go, OpenRouter,\nMiMo Token Plan) act as R&D analysts that write plans, design docs and papers.",
 		Version:       version.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
