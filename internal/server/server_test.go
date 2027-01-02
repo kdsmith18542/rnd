@@ -872,8 +872,9 @@ func TestAccessLinks(t *testing.T) {
 	if status, token := redeem(link); status != http.StatusUnauthorized || token != "" || used != 1 {
 		t.Fatalf("second use: %d, token %q, callbacks: %d", status, token, used)
 	}
-	time.Sleep(5 * time.Millisecond)
-	if status, token := redeem(s.app.AccessLink(s.ts.URL, time.Millisecond, nil)); status != http.StatusUnauthorized || token != "" {
+	expired := s.app.AccessLink(s.ts.URL, time.Millisecond, nil)
+	time.Sleep(25 * time.Millisecond)
+	if status, token := redeem(expired); status != http.StatusUnauthorized || token != "" {
 		t.Fatalf("expired link: %d, token %q", status, token)
 	}
 	if status, token := redeem("/#code="); status != http.StatusUnauthorized || token != "" {
