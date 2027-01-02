@@ -120,7 +120,9 @@ models exercise the research tools, library and document pipeline offline.
   network you trust.
 - API keys are stored in `~/.config/rnd/config.json` with mode `0600` (or
   supplied through environment variables, which override the file without being
-  written to it). The HTTP API returns only `*_set` flags and masked hints, never
+  written to it). **Optional:** `rnd config set use_keychain true` stores the
+  provider keys in the OS keychain instead (`secret-tool` on Linux, `security`
+  on macOS; see [providers](docs/PROVIDERS.md#key-storage)). The HTTP API returns only `*_set` flags and masked hints, never
   raw keys. A saved key is only sent to the address it was saved for: changing a
   provider's base URL in Settings asks for the key again.
 - Runtime data stays on your computer, under `~/.local/share/rnd/` on Linux and

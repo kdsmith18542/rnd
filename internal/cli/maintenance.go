@@ -128,6 +128,13 @@ func runDoctor(rt *Runtime) []doctorCheck {
 	if rt.Cfg.Get().EnableMock {
 		add("mock provider", "ok", "offline mock provider enabled (mock/echo, mock/analyst)")
 	}
+	if rt.Cfg.Get().UseKeychain {
+		if err := config.KeychainAvailable(); err != nil {
+			add("keychain", "fail", "use_keychain is enabled but "+err.Error())
+		} else {
+			add("keychain", "ok", "use_keychain is enabled: provider API keys are stored in the OS keychain")
+		}
+	}
 
 	// External tools.
 	checkTool := func(name, role, fix string, required bool) {

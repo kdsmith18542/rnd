@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Optional OS keychain storage for provider API keys: `rnd config set
+  use_keychain true` migrates existing keys out of `config.json` into Secret
+  Service (`secret-tool`, Linux) or Keychain (`security`, macOS), keeps new keys
+  there, and moves them back when disabled. Environment variables still override
+  the keychain, and `rnd doctor` checks that an enabled keychain is available.
 - PDF text extraction now has a built-in pure-Go fallback when `pdftotext`
   (poppler-utils) is not installed or fails on a file, so full-text extraction,
   linked-folder PDF indexing and `rnd pdf --text` keep working out of the box.

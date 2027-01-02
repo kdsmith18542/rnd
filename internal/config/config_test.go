@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -236,6 +237,189 @@ func TestConfigKeysMaskingAndParsing(t *testing.T) {
 
 // The GUI runs for a long time, and `rnd config set` may change the file
 // meanwhile.
+type fakeKeychain struct {
+	data  map[string]string
+	avail error
+}
+
+func (f *fakeKeychain) Available() error { return f.avail }
+func (f *fakeKeychain) Get(key string) (string, error) {
+	if f.avail != nil {
+		return "", f.avail
+	}
+	return f.data[key], nil
+}
+func (f *fakeKeychain) Set(key, value string) error {
+	if f.avail != nil {
+		return f.avail
+	}
+	f.data[key] = value
+	return nil
+}
+func (f *fakeKeychain) Delete(key string) error {
+	if f.avail != nil {
+		return f.avail
+	}
+	delete(f.data, key)
+	return nil
+}
+
+func useFakeKeychain(t *testing.T) *fakeKeychain {
+	t.Helper()
+	old := newKeychainStore
+	t.Cleanup(func() { newKeychainStore = old })
+	fk := &fakeKeychain{data: map[string]string{}}
+	newKeychainStore = func() keychainStore { return fk }
+	return fk
+}
+
+func TestKeychainOptInMigrationAndUpdates(t *testing.T) {
+	cfgDir, _ := setTempDirs(t)
+	fk := useFakeKeychain(t)
+	m, err := LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.json")
+	if _, err := m.Update(func(c *Config) error {
+		c.OpenRouterAPIKey = "legacy-key"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(cfgPath); !strings.Contains(string(raw), "legacy-key") {
+		t.Fatalf("legacy key not written: %s", raw)
+	}
+
+	// Enabling keychain storage migrates keys out of config.json.
+	eff, err := m.Update(func(c *Config) error {
+		if err := SetKey(c, "use_keychain", "true"); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eff.UseKeychain || eff.OpenRouterAPIKey != "legacy-key" {
+		t.Fatalf("effective after enabling = %+v", eff)
+	}
+	if fk.data["openrouter_api_key"] != "legacy-key" {
+		t.Fatalf("keychain data = %v", fk.data)
+	}
+	raw, _ := os.ReadFile(cfgPath)
+	if strings.Contains(string(raw), "legacy-key") || !strings.Contains(string(raw), `"use_keychain": true`) {
+		t.Fatalf("config after enabling = %s", raw)
+	}
+
+	// A fresh manager loads keys from the keychain.
+	m2, err := LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m2.Get(); !got.UseKeychain || got.OpenRouterAPIKey != "legacy-key" {
+		t.Fatalf("reloaded config = %+v", got)
+	}
+	if masked, _ := GetKey(&Config{OpenRouterAPIKey: fk.data["openrouter_api_key"]}, "openrouter_api_key", false); masked != "••••-key" {
+		t.Fatalf("masked = %q", masked)
+	}
+
+	// Updates go to the keychain and never back to the file.
+	if _, err := m2.Update(func(c *Config) error {
+		c.OpenRouterAPIKey = "new-key"
+		c.OpenCodeAPIKey = "oc-key"
+		c.DefaultModel = "openrouter/m"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if fk.data["openrouter_api_key"] != "new-key" || fk.data["opencode_api_key"] != "oc-key" {
+		t.Fatalf("updated keychain = %v", fk.data)
+	}
+	raw, _ = os.ReadFile(cfgPath)
+	if strings.Contains(string(raw), "new-key") || strings.Contains(string(raw), "oc-key") || !strings.Contains(string(raw), "openrouter/m") {
+		t.Fatalf("config after keychain update = %s", raw)
+	}
+	if got := m2.Get(); got.OpenRouterAPIKey != "new-key" || got.OpenCodeAPIKey != "oc-key" {
+		t.Fatalf("effective after keychain update = %+v", got)
+	}
+
+	// Environment variables still win over keychain values.
+	t.Setenv("OPENROUTER_API_KEY", "env-key")
+	m3, err := LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m3.Get(); got.OpenRouterAPIKey != "env-key" {
+		t.Fatalf("env override = %q", got.OpenRouterAPIKey)
+	}
+	t.Setenv("OPENROUTER_API_KEY", "")
+
+	// Clearing a secret removes it from the keychain.
+	if _, err := m2.Update(func(c *Config) error {
+		return SetKey(c, "opencode_api_key", "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fk.data["opencode_api_key"]; ok {
+		t.Fatalf("cleared key still in keychain: %v", fk.data)
+	}
+
+	// Disabling keychain storage moves secrets back to config.json and removes
+	// the keychain copies.
+	if _, err := m2.Update(func(c *Config) error {
+		return SetKey(c, "use_keychain", "false")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(cfgPath)
+	if !strings.Contains(string(raw), "new-key") || strings.Contains(string(raw), "use_keychain") {
+		t.Fatalf("config after disabling keychain = %s", raw)
+	}
+	if len(fk.data) != 0 {
+		t.Fatalf("keychain entries after disabling = %v", fk.data)
+	}
+	m4, err := LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m4.Get(); got.UseKeychain || got.OpenRouterAPIKey != "new-key" {
+		t.Fatalf("reloaded after disabling = %+v", got)
+	}
+}
+
+func TestKeychainUnavailable(t *testing.T) {
+	cfgDir, _ := setTempDirs(t)
+	fk := useFakeKeychain(t)
+	fk.avail = errors.New("no secret service")
+	m, err := LoadManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Update(func(c *Config) error {
+		c.OpenCodeAPIKey = "k"
+		c.UseKeychain = true
+		return nil
+	}); err == nil || !strings.Contains(err.Error(), "use_keychain") {
+		t.Fatalf("enabling unavailable keychain: %v", err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.json")
+	if raw, err := os.ReadFile(cfgPath); err == nil && (strings.Contains(string(raw), "use_keychain") || strings.Contains(string(raw), `"k"`)) {
+		t.Fatalf("failed update wrote config: %s", raw)
+	}
+
+	// A config that already asks for the keychain fails clearly on load.
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`{"use_keychain": true, "openrouter_api_key": "in-file"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadManager(); err == nil || !strings.Contains(err.Error(), "use_keychain") {
+		t.Fatalf("loading unavailable keychain: %v", err)
+	}
+}
+
 func TestUpdateKeepsChangesFromAnotherProcess(t *testing.T) {
 	setTempDirs(t)
 	gui, err := LoadManager()

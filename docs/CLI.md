@@ -146,7 +146,8 @@ and the GUI library tab has a **BibTeX** download button.
 ### `rnd doctor`
 
 Checks the config file and its permissions, data directory writability, the
-SQLite database, configured cloud providers and external tools (`pdftotext`,
+SQLite database, configured cloud providers, keychain availability when enabled
+and external tools (`pdftotext`,
 `rg`, `git`, the browser opener). Warnings are advisory; errors exit non-zero.
 Use `--json` for automation.
 
