@@ -104,7 +104,8 @@ models exercise the research tools, library and document pipeline offline.
    papers with statuses, tags and notes.
 4. **Analyst tab** — start a session and ask for an investigation or a
    deliverable. The analyst calls the same research tools, saves papers and
-   notes, and writes documents.
+   notes, and writes documents. You can configure fallback models and per-prompt
+   token/cost budgets in Settings → Defaults.
 5. **Documents tab** — read, edit, download, copy or **Export to project** (writes
    `<project>/rnd-docs/<filename>.md`). **Citations** compares the papers a document
    cites with your library ([citation check](docs/ANALYST.md#citation-check)), and

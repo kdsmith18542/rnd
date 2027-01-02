@@ -120,6 +120,9 @@ type publicConfig struct {
 	MimoBaseURL       string   `json:"mimo_base_url"`
 	MimoModels        []string `json:"mimo_models,omitempty"`
 	DefaultModel      string   `json:"default_model,omitempty"`
+	FallbackModels    []string `json:"fallback_models"`
+	MaxRunTokens      int      `json:"max_run_tokens"`
+	MaxRunCost        float64  `json:"max_run_cost"`
 	ConfigPath        string   `json:"config_path"`
 	DataDir           string   `json:"data_dir"`
 	EnableMock        bool     `json:"enable_mock"`
@@ -144,6 +147,9 @@ func (a *App) publicConfig() publicConfig {
 		MimoBaseURL:       c.MimoBaseURL,
 		MimoModels:        c.MimoModels,
 		DefaultModel:      c.DefaultModel,
+		FallbackModels:    c.FallbackModels,
+		MaxRunTokens:      c.MaxRunTokens,
+		MaxRunCost:        c.MaxRunCost,
 		ConfigPath:        a.Cfg.ConfigPath(),
 		DataDir:           a.Cfg.DataDir(),
 		EnableMock:        c.EnableMock,
@@ -181,10 +187,31 @@ func (a *App) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		OpenCodeBaseURL   *string   `json:"opencode_base_url"`
 		OpenRouterBaseURL *string   `json:"openrouter_base_url"`
 		DefaultModel      *string   `json:"default_model"`
+		FallbackModels    *[]string `json:"fallback_models"`
+		MaxRunTokens      *int      `json:"max_run_tokens"`
+		MaxRunCost        *float64  `json:"max_run_cost"`
 		EnableMock        *bool     `json:"enable_mock"`
 	}
 	if err := decodeBody(r, &u); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var fallback []string
+	if u.FallbackModels != nil {
+		fallback = cleanStringList(*u.FallbackModels)
+		for _, ref := range fallback {
+			if _, _, err := a.Registry.Resolve(ref); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+	}
+	if u.MaxRunTokens != nil && *u.MaxRunTokens < 0 {
+		writeErr(w, http.StatusBadRequest, "max_run_tokens must be a non-negative integer")
+		return
+	}
+	if u.MaxRunCost != nil && *u.MaxRunCost < 0 {
+		writeErr(w, http.StatusBadRequest, "max_run_cost must be a non-negative number")
 		return
 	}
 	_, err := a.Cfg.Update(func(c *config.Config) error {
@@ -214,6 +241,15 @@ func (a *App) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if u.DefaultModel != nil {
 			c.DefaultModel = strings.TrimSpace(*u.DefaultModel)
+		}
+		if u.FallbackModels != nil {
+			c.FallbackModels = fallback
+		}
+		if u.MaxRunTokens != nil {
+			c.MaxRunTokens = *u.MaxRunTokens
+		}
+		if u.MaxRunCost != nil {
+			c.MaxRunCost = *u.MaxRunCost
 		}
 		if u.EnableMock != nil {
 			c.EnableMock = *u.EnableMock

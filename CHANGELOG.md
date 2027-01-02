@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Analyst fallback models and per-prompt token/cost budgets: configure
+  `fallback_models`, `max_run_tokens` and `max_run_cost` (CLI, Settings →
+  Defaults or the HTTP API; env vars also supported). Fallbacks are tried in
+  order when a model fails before producing output; budgets stop a prompt before
+  running more tools or steps once reached. See [providers](docs/PROVIDERS.md#fallback-models-and-budgets).
 - Documents can get a generated reference list from the papers they cite by
   identifier: `rnd doc bibliography <id>` (`--insert` to update the References
   section), **Bibliography** in the Documents tab, `GET`/`POST

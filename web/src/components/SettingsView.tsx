@@ -94,6 +94,9 @@ export default function SettingsView({ config, models, onClose, onSaved }: Props
   const [mimoBase, setMimoBase] = useState(config.mimo_base_url);
   const [mimoModels, setMimoModels] = useState((config.mimo_models || []).join(', '));
   const [defaultModel, setDefaultModel] = useState(config.default_model || '');
+  const [fallbackModels, setFallbackModels] = useState((config.fallback_models || []).join(', '));
+  const [maxRunTokens, setMaxRunTokens] = useState(config.max_run_tokens ? String(config.max_run_tokens) : '');
+  const [maxRunCost, setMaxRunCost] = useState(config.max_run_cost ? String(config.max_run_cost) : '');
   const [enableMock, setEnableMock] = useState(config.enable_mock);
 
   const [saving, setSaving] = useState(false);
@@ -111,6 +114,9 @@ export default function SettingsView({ config, models, onClose, onSaved }: Props
     setMimoBase(config.mimo_base_url);
     setMimoModels((config.mimo_models || []).join(', '));
     setDefaultModel(config.default_model || '');
+    setFallbackModels((config.fallback_models || []).join(', '));
+    setMaxRunTokens(config.max_run_tokens ? String(config.max_run_tokens) : '');
+    setMaxRunCost(config.max_run_cost ? String(config.max_run_cost) : '');
     setEnableMock(config.enable_mock);
   }, [config]);
 
@@ -189,6 +195,20 @@ export default function SettingsView({ config, models, onClose, onSaved }: Props
     const list = mimoModels.split(',').map((s) => s.trim()).filter(Boolean);
     if (list.join(',') !== (config.mimo_models || []).join(',')) payload.mimo_models = list;
     if ((defaultModel || '') !== (config.default_model || '')) payload.default_model = defaultModel || '';
+    const fallbackList = fallbackModels.split(',').map((s) => s.trim()).filter(Boolean);
+    if (fallbackList.join(',') !== (config.fallback_models || []).join(',')) payload.fallback_models = fallbackList;
+    const tokensNum = maxRunTokens.trim() === '' ? 0 : Number(maxRunTokens);
+    if (!Number.isInteger(tokensNum) || tokensNum < 0) {
+      setFormError('Token budget per prompt must be a non-negative whole number (or empty for no limit).');
+      return;
+    }
+    const costNum = maxRunCost.trim() === '' ? 0 : Number(maxRunCost);
+    if (!Number.isFinite(costNum) || costNum < 0) {
+      setFormError('Cost budget per prompt must be a non-negative number (or empty for no limit).');
+      return;
+    }
+    if (tokensNum !== (config.max_run_tokens || 0)) payload.max_run_tokens = tokensNum;
+    if (costNum !== (config.max_run_cost || 0)) payload.max_run_cost = costNum;
     if (enableMock !== config.enable_mock) payload.enable_mock = enableMock;
 
     if (Object.keys(payload).length === 0) {
@@ -222,6 +242,9 @@ export default function SettingsView({ config, models, onClose, onSaved }: Props
     mimoBase.trim().replace(/\/+$/, '') === config.mimo_base_url &&
     mimoModels.split(',').map((s) => s.trim()).filter(Boolean).join(',') === (config.mimo_models || []).join(',') &&
     (defaultModel || '') === (config.default_model || '') &&
+    fallbackModels.split(',').map((s) => s.trim()).filter(Boolean).join(',') === (config.fallback_models || []).join(',') &&
+    (maxRunTokens.trim() === '' ? 0 : Number(maxRunTokens)) === (config.max_run_tokens || 0) &&
+    (maxRunCost.trim() === '' ? 0 : Number(maxRunCost)) === (config.max_run_cost || 0) &&
     enableMock === config.enable_mock;
 
   return (
@@ -335,6 +358,27 @@ export default function SettingsView({ config, models, onClose, onSaved }: Props
                   </optgroup>
                 ))}
               </select>
+            </div>
+            <div className="field">
+              <span className="field-label">Fallback models</span>
+              <input
+                className="input mono"
+                value={fallbackModels}
+                onChange={(e) => setFallbackModels(e.target.value)}
+                placeholder="openrouter/anthropic/claude-sonnet-5.5, mimo/mimo-v2.6-pro"
+                spellCheck={false}
+              />
+              <span className="provider-desc">Comma-separated <span className="mono">provider/model</span> references tried in order when the selected model fails before producing output.</span>
+            </div>
+            <div className="field">
+              <span className="field-label">Token budget per prompt <span className="faint">(optional)</span></span>
+              <input className="input" type="number" min={0} step={1000} value={maxRunTokens} onChange={(e) => setMaxRunTokens(e.target.value)} placeholder="Unlimited" />
+              <span className="provider-desc">Stops a prompt before another model step once total tokens reach this limit.</span>
+            </div>
+            <div className="field">
+              <span className="field-label">Cost budget per prompt (USD) <span className="faint">(optional)</span></span>
+              <input className="input" type="number" min={0} step={0.01} value={maxRunCost} onChange={(e) => setMaxRunCost(e.target.value)} placeholder="Unlimited" />
+              <span className="provider-desc">Uses provider-reported cost and stops before another step once reached.</span>
             </div>
             <label className="checkbox-row">
               <input type="checkbox" checked={enableMock} onChange={(e) => setEnableMock(e.target.checked)} />

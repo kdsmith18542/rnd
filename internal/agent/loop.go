@@ -193,39 +193,100 @@ func (r *Runner) run(ctx context.Context, sess *model.Session, prompt string) er
 	r.Hub.Emit("session.updated", sess.ID, project.ID, map[string]any{"session": r.sessionViewRunning(sess, true)})
 	r.Hub.Emit("session.status", sess.ID, project.ID, map[string]any{"status": "running"})
 
-	modelCtx := r.lookupContextLength(ctx, provider, modelID)
 	cfg := r.Cfg.Get()
 	maxSteps := cfg.MaxSteps
 	if maxSteps <= 0 {
 		maxSteps = config.DefaultMaxSteps
 	}
 
+	// Try the selected model first, then configured fallbacks if a request
+	// fails before it has produced any output.
+	type chatTarget struct {
+		ref      string
+		provider llm.Provider
+		modelID  string
+	}
+	targets := []chatTarget{{ref: sess.Model, provider: provider, modelID: modelID}}
+	seenTargets := map[string]bool{sess.Model: true}
+	for _, ref := range cfg.FallbackModels {
+		ref = strings.TrimSpace(ref)
+		if ref == "" || seenTargets[ref] {
+			continue
+		}
+		fp, fmid, ferr := r.Registry.ResolveConfigured(ref)
+		if ferr != nil {
+			continue
+		}
+		seenTargets[ref] = true
+		targets = append(targets, chatTarget{ref: ref, provider: fp, modelID: fmid})
+	}
+	ctxLens := map[string]int{}
+	runTokens := 0
+	runCost := 0.0
+
 	for step := 0; step < maxSteps; step++ {
 		if ctx.Err() != nil {
 			return fail(ctx.Err())
 		}
-		reqMsgs, err := r.prepareContext(ctx, sess, project, provider, modelID, modelCtx)
-		if err != nil {
-			return fail(err)
-		}
-		res, err := provider.Chat(ctx, llm.ChatRequest{
-			Model:     modelID,
-			Messages:  reqMsgs,
-			Tools:     r.Tools.Defs(),
-			SessionID: sess.ID,
-		}, llm.ChatHandler{
-			OnText: func(d string) {
-				r.Hub.Emit("text.delta", sess.ID, project.ID, map[string]any{"delta": d})
-			},
-			OnReasoning: func(d string) {
-				r.Hub.Emit("reasoning.delta", sess.ID, project.ID, map[string]any{"delta": d})
-			},
-		})
-		if err != nil {
+		var res *llm.ChatResult
+		var reqMsgs []model.Message
+		var lastErr error
+		chosen := -1
+		var attemptErrs []string
+		for ti, target := range targets {
+			modelCtx, ok := ctxLens[target.ref]
+			if !ok {
+				modelCtx = r.lookupContextLength(ctx, target.provider, target.modelID)
+				ctxLens[target.ref] = modelCtx
+			}
+			msgs, perr := r.prepareContext(ctx, sess, project, target.provider, target.modelID, modelCtx)
+			if perr != nil {
+				return fail(perr)
+			}
+			emitted := false
+			attempt, err := target.provider.Chat(ctx, llm.ChatRequest{
+				Model:     target.modelID,
+				Messages:  msgs,
+				Tools:     r.Tools.Defs(),
+				SessionID: sess.ID,
+			}, llm.ChatHandler{
+				OnText: func(d string) {
+					emitted = true
+					r.Hub.Emit("text.delta", sess.ID, project.ID, map[string]any{"delta": d})
+				},
+				OnReasoning: func(d string) {
+					emitted = true
+					r.Hub.Emit("reasoning.delta", sess.ID, project.ID, map[string]any{"delta": d})
+				},
+			})
+			if err == nil {
+				res, reqMsgs, chosen = attempt, msgs, ti
+				break
+			}
 			if ctx.Err() != nil {
 				return fail(ctx.Err())
 			}
-			return fail(err)
+			attemptErrs = append(attemptErrs, target.ref+": "+err.Error())
+			lastErr = err
+			// Partial output cannot be taken back, so do not mix a fallback reply
+			// into a response that has already started streaming.
+			if emitted {
+				break
+			}
+		}
+		if chosen < 0 {
+			if len(attemptErrs) > 1 {
+				return fail(fmt.Errorf("all models failed: %s", strings.Join(attemptErrs, "; ")))
+			}
+			return fail(lastErr)
+		}
+		if chosen > 0 {
+			// Keep the model that worked first for the rest of this prompt.
+			working := targets[chosen]
+			rest := append([]chatTarget{}, targets[:chosen]...)
+			rest = append(rest, targets[chosen+1:]...)
+			targets = append([]chatTarget{working}, rest...)
+			provider, modelID = working.provider, working.modelID
 		}
 
 		// Without tool calls this is the final answer, so say if it is incomplete.
@@ -256,9 +317,24 @@ func (r *Runner) run(ctx context.Context, sess *model.Session, prompt string) er
 		r.Hub.Emit("usage", sess.ID, project.ID, map[string]any{"usage": res.Usage})
 		_ = r.Store.TouchSession(sess.ID)
 
+		// Track the prompt's token and cost use. Providers that do not report
+		// token counts get an estimate from the request and reply text.
+		u := res.Usage
+		if u.TotalTokens == 0 {
+			u.TotalTokens = u.PromptTokens + u.CompletionTokens
+		}
+		if u.TotalTokens == 0 {
+			u.TotalTokens = estimateRequestTokens(reqMsgs) + estimateChatResultTokens(res)
+		}
+		runTokens += u.TotalTokens
+		runCost += u.Cost
+
 		if len(res.ToolCalls) == 0 {
 			r.Hub.Emit("session.status", sess.ID, project.ID, map[string]any{"status": "idle"})
 			return nil
+		}
+		if budget := budgetError(cfg, runTokens, runCost); budget != nil {
+			return fail(budget)
 		}
 		for _, tc := range res.ToolCalls {
 			if ctx.Err() != nil {
@@ -272,6 +348,33 @@ func (r *Runner) run(ctx context.Context, sess *model.Session, prompt string) er
 	}
 	r.Hub.Emit("session.status", sess.ID, project.ID, map[string]any{"status": "idle"})
 	return nil
+}
+
+func estimateChatResultTokens(res *llm.ChatResult) int {
+	if res == nil {
+		return 0
+	}
+	n := estimateStringTokens(res.Content) + estimateStringTokens(res.Reasoning)
+	for _, tc := range res.ToolCalls {
+		n += estimateStringTokens(tc.Name) + estimateStringTokens(tc.Arguments)
+	}
+	return n
+}
+
+// budgetError reports when a prompt has reached its configured token or cost
+// budget. Zero means unlimited.
+func budgetError(cfg config.Config, tokens int, cost float64) error {
+	var reached []string
+	if cfg.MaxRunTokens > 0 && tokens >= cfg.MaxRunTokens {
+		reached = append(reached, fmt.Sprintf("%d tokens (max_run_tokens=%d)", tokens, cfg.MaxRunTokens))
+	}
+	if cfg.MaxRunCost > 0 && cost >= cfg.MaxRunCost {
+		reached = append(reached, fmt.Sprintf("$%.4f (max_run_cost=$%.4f)", cost, cfg.MaxRunCost))
+	}
+	if len(reached) == 0 {
+		return nil
+	}
+	return fmt.Errorf("prompt stopped at the model budget: used %s; raise max_run_tokens/max_run_cost in config or start a new prompt", strings.Join(reached, " and "))
 }
 
 func (r *Runner) sessionViewRunning(sess *model.Session, running bool) *model.Session {

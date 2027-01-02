@@ -258,6 +258,9 @@ export interface PublicConfig {
   mimo_base_url: string;
   mimo_models?: string[];
   default_model?: string;
+  fallback_models?: string[];
+  max_run_tokens?: number;
+  max_run_cost?: number;
   config_path: string;
   data_dir: string;
   enable_mock: boolean;

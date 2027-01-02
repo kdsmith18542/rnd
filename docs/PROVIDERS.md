@@ -47,6 +47,33 @@ rnd models [--provider P]
 rnd usage
 ```
 
+## Fallback models and budgets
+
+If the selected model fails before producing any output, rnd can try fallback
+models in order. Configure them in Settings → Defaults or with:
+
+```bash
+rnd config set fallback_models "openrouter/anthropic/claude-sonnet-5.5,mimo/mimo-v2.6-pro"
+```
+
+Only configured providers are tried; the first fallback that works is kept for
+the rest of that prompt. A failure after text has already streamed does not
+switch models, so partial answers are not mixed.
+
+Prompt budgets cap how much one analyst request may consume:
+
+```bash
+rnd config set max_run_tokens 200000   # total prompt + completion tokens per prompt
+rnd config set max_run_cost 2.50       # USD per prompt, from provider-reported cost
+```
+
+`0` or empty means unlimited. Once a budget is reached, rnd stops the prompt
+before running tools or asking the model for another step and shows the limit
+that was hit; raise the budget or start a new prompt to continue. Token budgets
+use provider-reported usage, falling back to an estimate when a provider reports
+none. Cost budgets use the cost reported by the provider. Completed final replies
+are kept even if they land exactly on the limit.
+
 ## Offline mock provider
 
 For demos and tests without network calls, enable the mock provider with
@@ -68,6 +95,9 @@ tool/document pipeline.
 | `OPENALEX_API_KEY` / `RND_OPENALEX_API_KEY` | Free OpenAlex API key |
 | `RND_OPENALEX_EMAIL` | Email for Unpaywall fallback |
 | `RND_DEFAULT_MODEL` | Default model (`provider/model`) |
+| `RND_FALLBACK_MODELS` | Comma-separated fallback model refs |
+| `RND_MAX_RUN_TOKENS` | Token budget per analyst prompt (0 = unlimited) |
+| `RND_MAX_RUN_COST` | Cost budget per analyst prompt in USD (0 = unlimited) |
 | `RND_ENABLE_MOCK=1` | Enable offline mock provider |
 | `RND_CONFIG_DIR` | Config directory override |
 | `RND_DATA_DIR` | Data directory override |
