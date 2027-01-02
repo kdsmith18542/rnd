@@ -27,9 +27,9 @@ You can also link folders of your own notes, plans and PDFs and search them in
 place ([linked folders](docs/CLI.md#linked-folders)). AI models cannot read a
 linked folder until you allow it.
 
-> **Platform:** Prebuilt binaries are provided for Linux and macOS (`amd64` /
-> `arm64`); the UI is a React/TypeScript bundle embedded in a single Go 1.26
-> binary.
+> **Platform:** Prebuilt binaries are provided for Linux, macOS and Windows
+> (`amd64` / `arm64`); the UI is a React/TypeScript bundle embedded in a single
+> Go 1.26 binary.
 
 ## Screenshots
 
@@ -41,16 +41,19 @@ linked folder until you allow it.
 
 ### Install a prebuilt release
 
-Download the latest Linux or macOS binary (`amd64` or `arm64`) from
+Download the latest Linux, macOS or Windows binary (`amd64` or `arm64`) from
 [GitHub Releases](https://github.com/kdsmith18542/rnd/releases), together with
 `checksums.txt`. Check the download, then run it:
 
 ```bash
 sha256sum --ignore-missing -c checksums.txt   # on macOS: shasum -a 256 --ignore-missing -c checksums.txt
-tar -xzf rnd_0.4.0_linux_amd64.tar.gz   # choose your OS/arch
+tar -xzf rnd_0.4.0_linux_amd64.tar.gz   # macOS/Linux; choose your OS/arch
 cd rnd_0.4.0_linux_amd64
 ./rnd gui
 ```
+
+On Windows, unpack `rnd_0.4.0_windows_amd64.zip` (or `arm64`) and run
+`rnd.exe gui` in PowerShell or Command Prompt.
 
 With the GitHub CLI you can also verify that the file was built by this repository:
 `gh attestation verify rnd_0.4.0_linux_amd64.tar.gz --repo kdsmith18542/rnd`.
@@ -125,8 +128,9 @@ models exercise the research tools, library and document pipeline offline.
   on macOS; see [providers](docs/PROVIDERS.md#key-storage)). The HTTP API returns only `*_set` flags and masked hints, never
   raw keys. A saved key is only sent to the address it was saved for: changing a
   provider's base URL in Settings asks for the key again.
-- Runtime data stays on your computer, under `~/.local/share/rnd/` on Linux and
-  `~/Library/Application Support/rnd/` on macOS (see
+- Runtime data stays on your computer, under `~/.local/share/rnd/` on Linux,
+  `~/Library/Application Support/rnd/` on macOS and `%LocalAppData%\rnd\` on
+  Windows (see
   [data locations](docs/ARCHITECTURE.md#data-locations)). rnd connects only to the
   research sources, the model providers you configure, the sites that host the PDFs
   you or an agent open, Unpaywall and Crossref if you set a contact email, and GitHub when the
@@ -156,9 +160,8 @@ Please report security issues privately — see [SECURITY.md](SECURITY.md).
 
 ## Limitations & roadmap
 
-- Linux and macOS are supported; Windows builds are not officially supported
-  yet. The UI is designed for desktop browser widths (it adapts down to narrow
-  windows).
+- Linux, macOS and Windows are supported. The UI is designed for desktop browser
+  widths (it adapts down to narrow windows).
 - Semantic Scholar citations/recommendations need a free API key for reliable
   use (OpenAlex fallbacks are used otherwise).
 - The [citation check](docs/ANALYST.md#citation-check) shows whether a cited paper is

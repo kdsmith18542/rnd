@@ -85,13 +85,14 @@ cd .. && node scripts/gen-third-party-notices.mjs
 Pushing a `vX.Y.Z` tag triggers `.github/workflows/release.yml`, which runs the CI
 checks on the tagged commit and:
 
-1. builds the web UI and static Linux and macOS binaries for `amd64` and
-   `arm64` with the version injected into `internal/version`;
+1. builds the web UI and static Linux, macOS and Windows binaries for `amd64`
+   and `arm64` with the version injected into `internal/version`;
 2. packages each binary with `LICENSE`, `NOTICE`, `README.md` and
-   `THIRD_PARTY_NOTICES.md`, and writes `checksums.txt` (SHA-256);
+   `THIRD_PARTY_NOTICES.md` as `.tar.gz` (Linux/macOS) or `.zip` (Windows), and
+   writes `checksums.txt` (SHA-256);
 3. generates an SPDX SBOM with `anchore/sbom-action`;
-4. creates GitHub build-provenance attestations for the tarballs;
-5. publishes a GitHub Release with the tarballs, checksums and SBOM.
+4. creates GitHub build-provenance attestations for the archives;
+5. publishes a GitHub Release with the archives, checksums and SBOM.
 
 The web UI, the binaries and the release are separate jobs. Steps 1 to 3 have
 read-only access. Steps 4 and 5 run in the only job that can publish or sign, and only
